@@ -59,4 +59,19 @@ int  hxd039b2_busy_state(void);                   /* 1=HIGH(空闲), 0=LOW(忙) 
 void hxd039b2_get_codeGrud(uint8_t *buf);         /* 读取当前码组 (2 bytes) */
 void hxd039b2_set_codeGrud(uint8_t h, uint8_t l); /* 设置码组 */
 
+/* ── 多码组（多台空调）── */
+#define HXD_AC_GROUP_MAX 8
+int hxd039b2_group_count(void);                        /* 已学码组数量 */
+int hxd039b2_group_get(uint8_t index, uint8_t *high, uint8_t *low); /* 读第 index 组，0 开始 */
+int hxd039b2_learn_slot(uint8_t index);                /* 学习到第 index 槽位，0 开始（严格按槽位保存） */
+int hxd039b2_active_group(void);                       /* 当前使用的码组，0 开始；-1=没有 */
+int hxd039b2_send_group(uint8_t index, uint8_t cmd);   /* 用第 index 组发命令 */
+int hxd039b2_send_all(uint8_t cmd);                    /* 所有已学组依次发命令 */
+void hxd039b2_select_index(uint16_t index);            /* 直接选用码库索引（不占用学习槽位） */
+void hxd039b2_clear_direct(void);                      /* 退出码库直选，恢复当前学习组 */
+bool hxd039b2_direct_active(void);                     /* 是否处于码库直选状态 */
+int hxd039b2_direct_index(void);                       /* 当前直选索引；未直选返回 -1 */
+void hxd039b2_clear_all(void);                         /* 清空全部已学码组并恢复默认 */
+void hxd039b2_poll(void);                              /* 周期调用：处理掉电保存/学习超时 */
+
 #endif /* __HXD039B2_H__ */

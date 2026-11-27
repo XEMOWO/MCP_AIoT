@@ -70,6 +70,7 @@
 | **指定颜色/亮度** | 按指定值显示 |
 
 > 雷达人体存在检测已启用（OT1→PA8，变化时打印日志）；人走关灯等联动逻辑可在此基础上接入。
+> Wi-Fi（Ai-WB2-01S）连上后每 5 秒向 MQTT 上报一次 `temp/hum/presence/relay`，可用 `home/xemowo/test20/cmd` 远程控制。
 
 ### 🖥 OLED 屏幕显示
 
@@ -127,6 +128,7 @@
 | 硬件 | 型号 | 大概多少钱 | 干嘛用 |
 |------|------|-----------|--------|
 | 雷达 | Rd-03L_V2 毫米波 | ~15 元 | 人体存在检测 |
+| Wi-Fi 模组 | Ai-WB2-01S | ~12 元 | MQTT 远程控制 + NTP 校时 |
 | 中文字库 | GT20L16S | ~8 元 | 显示中文不用自己造字库 |
 
 ---
@@ -312,6 +314,9 @@ openocd -f openocd.cfg -c "program build/Debug/XEMOWO_TEST20.bin 0x08000000 veri
 | PB7 (SCL) | SHT3x | I²C 时钟 |
 | PA11 | WS2812 DIN | 灯带数据 |
 | PA8 | Rd-03L OT1 | 雷达人体存在检测 |
+| PA0 | Ai-WB2-01S TX | 软串口 RX (115200) |
+| PB13 | Ai-WB2-01S RX | 软串口 TX (115200) |
+| PB5 / PB12 | 继电器 | 时钟电源开关 |
 | PB4 | 按键 1 | OLED 上翻页 |
 | PB8 | 按键 2 | OLED 下翻页 |
 | PB1 | HXD039B2 BUSY | 红外忙检测 |
@@ -473,6 +478,7 @@ A: 在 `emMCP_config.h` 里没有直接的波特率配置，因为默认 115200 
 
 - 加第 4 个 MCP 工具（比如控制风扇、窗帘）
 - 恢复雷达联动（驱动仍在 `components/radar/`，重新接入任务即可）
+- 扩展 MQTT 指令（比如接入 Home Assistant）
 - 加一个新的 OLED 页面（比如显示系统运行时间）
 
 ### 🔴 硬核级

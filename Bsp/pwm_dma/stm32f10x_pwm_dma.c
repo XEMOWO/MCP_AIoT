@@ -31,7 +31,13 @@ void bsp_pwm_dma_init(uint16_t led_num) {
   buffer_ptr =
       (uint16_t *)pvPortMalloc((ws2812_max_led_num * 24 + 1) * sizeof(uint16_t));
   if (buffer_ptr == NULL) {
-    log_error("Failed to allocate memory for WS2812 buffer");
+    log_error("Failed to allocate memory for WS2812 buffer: need %u B, heap free %u B",
+              (unsigned)((ws2812_max_led_num * 24 + 1) * sizeof(uint16_t)),
+              (unsigned)xPortGetFreeHeapSize());
+  } else {
+    log_info("WS2812 buffer ok: %u B, heap free %u B",
+             (unsigned)((ws2812_max_led_num * 24 + 1) * sizeof(uint16_t)),
+             (unsigned)xPortGetFreeHeapSize());
   }
 }
 
@@ -58,6 +64,10 @@ int bsp_pwm_dma_with_num(void) {
     log_error("WS2812 device not initialized");
     return -1;
   }
+  if (buffer_ptr == NULL) {
+    log_error("WS2812 buffer is NULL, skip transmission");
+    return -1;
+  }
   uint16_t total_bits = 0;
   uint16_t *current_pos = buffer_ptr;
   uint16_t led_count = (axk_ws2812_strip_dev->led_count < WS2812_MAX_NUM)
@@ -76,10 +86,18 @@ int bsp_pwm_dma_with_num(void) {
   }
   buffer_ptr[total_bits] = CODE_RESET;
   total_bits++;
+
+  /* Stop_DMA 内部用的是异步 Abort_IT，紧接着 Start 可能因为 DMA 还在 BUSY 而失败。
+   * 这里补一次阻塞 Abort，确保 DMA 状态回到 READY。 */
   HAL_TIM_PWM_Stop_DMA(&htim1, TIM_CHANNEL_4);
-  if (HAL_TIM_PWM_Start_DMA(&htim1, TIM_CHANNEL_4, (uint32_t *)buffer_ptr,
-                            total_bits) != HAL_OK) {
-    log_error("Failed to start DMA transmission");
+  (void)HAL_DMA_Abort(&hdma_tim1_ch4_trig_com);
+
+  HAL_StatusTypeDef status =
+      HAL_TIM_PWM_Start_DMA(&htim1, TIM_CHANNEL_4, (uint32_t *)buffer_ptr, total_bits);
+  if (status != HAL_OK) {
+    log_error("Failed to start DMA transmission: status=%d tim_state=%d dma_state=%d",
+              (int)status, (int)htim1.State,
+              (int)hdma_tim1_ch4_trig_com.State);
     return -1;
   }
   return 0;

@@ -39,7 +39,9 @@ extern "C" {
 #define emMCP_free      vPortFree
 #define emMCP_delay     osDelay
 
-/* 工具数量上限：空调 / 灯带 / 温湿度查询 共 3 个 */
+/* 工具数量上限：空调 / 灯带（含时钟电源）/ 温湿度（含 GY-9960）共 3 个
+ * 注意：AI 模组本地还有 Speaker/LED 两个工具，外部工具保持 3 个可避免
+ * 超出模组/云端的工具总数量限制。 */
 #ifdef MCP_SERVER_TOOL_NUMBLE_MAX
 #undef MCP_SERVER_TOOL_NUMBLE_MAX
 #endif

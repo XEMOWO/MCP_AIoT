@@ -63,7 +63,10 @@ target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
 
 # Add project symbols (macros)
 target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE
-    # Add user defined symbols
+    # 本项目不使用 MCP methods，缩小 emMCP_tool_t 以节省 RAM
+    MCP_SERVER_TOOL_PROPERTIES_NUM=4
+    MCP_SERVER_TOOL_METHODS_NUM=1
+    MCP_SERVER_TOOL_METHODS_PARAMETERS_NUM=1
 )
 
 # Remove wrong libob.a library dependency when using cpp files
@@ -87,3 +90,9 @@ add_custom_command(TARGET ${CMAKE_PROJECT_NAME} POST_BUILD
 )
 
 
+
+# 应用层逻辑用 -Os 编译，给后续串口外设留出 Flash 空间
+set_source_files_properties(
+    ${CMAKE_CURRENT_SOURCE_DIR}/Core/Src/freertos.c
+    PROPERTIES COMPILE_OPTIONS "-Os"
+)

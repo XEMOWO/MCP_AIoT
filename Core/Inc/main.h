@@ -69,7 +69,6 @@ void Error_Handler(void);
 /* USER CODE BEGIN Private defines */
 #define RADAR_Pin GPIO_PIN_8
 #define RADAR_GPIO_Port GPIOA
-
 /* USER CODE END Private defines */
 
 #ifdef __cplusplus

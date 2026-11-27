@@ -19,8 +19,11 @@
 #include "axk_ssd1306.h"
 #include "axk_ws2812.h"
 #include "axk_radar.h"
+#include "axk_relay.h"
+#include "axk_wb2.h"
 #include "emMCP.h"
 #include "hxd039b2.h"
+#include "hxd_ac_lib.h"
 #include <stdlib.h>
 #include <string.h>
 #include "uartPort.h"
@@ -73,14 +76,16 @@ typedef enum {
 osThreadId_t defaultTaskHandle;
 const osThreadAttr_t defaultTask_attributes = {
   .name = "defaultTask",
-  .stack_size = 256 * 4,
+  /* MCP 工具回调里会叠加 cJSON + log_printf 的栈，放大到 1.5KB 防止溢出 */
+  .stack_size = 384 * 4,
   .priority = (osPriority_t) osPriorityNormal,
 };
 /* Definitions for sht3x_read */
 osThreadId_t sht3x_readHandle;
 const osThreadAttr_t sht3x_read_attributes = {
   .name = "sht3x_read",
-  .stack_size = 256 * 4,
+  /* UI 任务叠加 OLED 绘制 + GY-9960 轮询，放大到 1.25KB */
+  .stack_size = 320 * 4,
   .priority = (osPriority_t) osPriorityNormal1,
 };
 /* Definitions for ws2812_mode */
@@ -113,15 +118,14 @@ bool sht30_is_init = false;
 #define BTN_UP_PIN   GPIO_PIN_4
 #define BTN_DOWN_PIN GPIO_PIN_8
 #define BTN_PORT     GPIOB
-#define PAGE_COUNT   10
+#define PAGE_COUNT   11
 
 static volatile uint8_t page_index       = 0;
+static uint32_t ir_group_view_tick       = 0;
+static uint8_t  ir_group_view_page       = 0;
 static uint8_t  task_display_idx = 0;
 static double   g_temp           = 0.0;
 static double   g_hum            = 0.0;
-/* 雷达人体存在：只在状态变化时打印一次，3 次采样(150ms)去抖 */
-static bool     radar_last_present = false;
-static uint8_t  radar_debounce_cnt = 0;
 extern emMCP_event_t emMCP_event;
 extern char *uart_data_buf;
 extern emMCP_tool_t mcp_tool_arry[MCP_SERVER_TOOL_NUMBLE_MAX];
@@ -132,6 +136,17 @@ static volatile bool ai_net_ok       = false;
 static const char   *ai_event_text   = "无事件";
 static volatile uint8_t ai_event_updated = 0;
 static volatile bool mcp_tools_resend = false;
+/* 雷达人体存在：只在状态变化时打印一次，3 次采样(150ms)去抖 */
+static bool     radar_last_present = false;
+static uint8_t  radar_debounce_cnt = 0;
+
+/* 雷达自动联动：默认关闭，参数只存 RAM，重启恢复默认 */
+static bool     radar_auto_enabled = false;   /* MQTT 总开关 */
+static bool     radar_auto_active = false;    /* 当前是否已执行“有人开设备” */
+static bool     radar_auto_sample = false;    /* 上一次原始采样 */
+static uint32_t radar_auto_since = 0;         /* 状态稳定起点 */
+static uint32_t radar_enter_ms = 1000U;       /* 人来持续 1 秒触发 */
+static uint32_t radar_leave_ms = 5000U;       /* 人走持续 5 秒触发 */
 #if CAT_ANIMATION_ENABLED
 static uint8_t cat_frame = 0;
 #endif
@@ -265,20 +280,27 @@ static void ac_check_handler(void *arg) {
   emMCP_ResponseValue(emMCP_CTRL_OK);
 }
 
-/* ---- 温湿度查询 MCP 工具回调 (读取 SHT3x 缓存值) ---- */
+/* ---- 温湿度查询 MCP 工具回调 ---- */
+/* 响应缓冲放到静态区，避免 MCP 回调在任务栈上叠大数组 */
+static char s_axk_env_resp[64];
+static char s_axk_clock_resp[64];
+
 static void temp_humidity_response(void) {
+  char *buf = s_axk_env_resp;
+
   if (!sht30_is_init) {
     emMCP_ResponseValue("{\"error\":\"sht3x not initialized\"}");
     return;
   }
+
   /* newlib-nano 未启用浮点 printf，用整数拼出一位小数 */
   int t_neg = (g_temp < 0.0);
   int t10 = (int)((t_neg ? -g_temp : g_temp) * 10.0 + 0.5);
   int h10 = (int)(g_hum * 10.0 + 0.5);
-  char buf[64];
-  snprintf(buf, sizeof(buf),
+  snprintf(buf, sizeof(s_axk_env_resp),
     "temperature=%s%d.%dC,humidity=%d.%d%%",
     t_neg ? "-" : "", t10 / 10, t10 % 10, h10 / 10, h10 % 10);
+
   log_info("[TempHum] -> %s", buf);
   emMCP_ResponseValue(buf);
 }
@@ -291,7 +313,23 @@ static void temp_humidity_check_handler(void *arg) {
   temp_humidity_response();
 }
 
-/* ---- LEDStrip MCP 工具回调 (WS2812 灯带控制) ---- */
+/* ---- 时钟电源（继电器）MCP 工具回调 ---- */
+/* 返回纯文本，emMCP 会把它包成 status.data 字符串 */
+static void clock_power_response(void) {
+  uint8_t state = 0;
+  char *buf = s_axk_clock_resp;
+
+  if (axk_relay_get(&state) != AXK_OK) {
+    emMCP_ResponseValue("{\"error\":\"relay read failed\"}");
+    return;
+  }
+
+  snprintf(buf, sizeof(s_axk_clock_resp), "clock_power=%s", state ? "on" : "off");
+  log_info("[Clock] -> %s", buf);
+  emMCP_ResponseValue(buf);
+}
+
+/* ---- LEDStrip MCP 工具回调 (WS2812 灯带控制 + 时钟电源) ---- */
 /* 暖黄色 (RGB) —— "开灯"默认颜色 */
 #define LED_WARM_R 255
 #define LED_WARM_G 180
@@ -301,6 +339,133 @@ static uint8_t  led_r = LED_WARM_R, led_g = LED_WARM_G, led_b = LED_WARM_B;
 static uint8_t  led_brightness = 50;
 static volatile bool led_on = false;
 static char     led_mode[16] = "off";
+
+/* ---- LED 动画预设：呼吸 / 渐变 / 彩虹循环 ---- */
+typedef enum {
+  LED_ANIM_NONE = 0,
+  LED_ANIM_BREATH,
+  LED_ANIM_GRADIENT,
+  LED_ANIM_RAINBOW,
+} led_anim_t;
+
+static volatile led_anim_t led_anim_mode = LED_ANIM_NONE;
+static volatile uint8_t    led_anim_speed = 5;
+static uint32_t            led_anim_start = 0;
+
+/**
+ * @brief 停止 LED 动画预设
+ *
+ * @return 无
+ */
+static void led_anim_stop(void) {
+  led_anim_mode = LED_ANIM_NONE;
+}
+
+/**
+ * @brief 启动 LED 动画预设
+ *
+ * @param[in] mode       动画类型
+ * @param[in] r          基色红分量（呼吸用）
+ * @param[in] g          基色绿分量
+ * @param[in] b          基色蓝分量
+ * @param[in] brightness 亮度 0~100
+ * @param[in] speed      速度 1~10
+ * @return 无
+ */
+static void led_anim_start_preset(led_anim_t mode, uint8_t r, uint8_t g,
+                                  uint8_t b, uint8_t brightness, uint8_t speed) {
+  const char *name = "breath";
+
+  if (speed < 1) speed = 1;
+  if (speed > 10) speed = 10;
+  if (brightness > 100) brightness = 100;
+
+  led_r = r;
+  led_g = g;
+  led_b = b;
+  led_brightness = brightness;
+  led_anim_speed = speed;
+  led_on = true;
+  led_anim_start = HAL_GetTick();
+  led_anim_mode = mode;
+
+  if (mode == LED_ANIM_GRADIENT) name = "gradient";
+  else if (mode == LED_ANIM_RAINBOW) name = "rainbow";
+  snprintf(led_mode, sizeof(led_mode), "%s", name);
+  log_info("[LED] preset %s speed=%u", name, (unsigned)speed);
+}
+
+/**
+ * @brief 动画帧刷新（由 ws2812_modeTask 周期调用）
+ *
+ * @return 无
+ * @note 呼吸：整条灯带按当前颜色明暗呼吸；渐变：整体色相缓慢循环；
+ *       彩虹：色相沿灯带分布并流动。
+ */
+static void led_anim_tick(void) {
+  unsigned int count = ws2812.led_count;
+  led_anim_t mode = led_anim_mode;
+  uint32_t elapsed = 0;
+  uint32_t period = 0;
+  uint32_t phase = 0;
+
+  if (mode == LED_ANIM_NONE || count == 0U) {
+    return;
+  }
+
+  elapsed = HAL_GetTick() - led_anim_start;
+
+  if (mode == LED_ANIM_BREATH) {
+    /* 三角波 + smoothstep，整数运算，避免每帧浮点 */
+    period = 4200U - (uint32_t)led_anim_speed * 300U;
+    phase = elapsed % period;
+    uint32_t tri = (phase < period / 2U)
+                       ? (phase * 2000U / period)
+                       : ((period - phase) * 2000U / period);
+    uint32_t eased = tri * tri * (3000U - 2U * tri) / 1000000U;
+    uint32_t scale = eased * led_brightness / 100U;
+    uint8_t out_r = (uint8_t)((uint32_t)led_r * scale / 1000U);
+    uint8_t out_g = (uint8_t)((uint32_t)led_g * scale / 1000U);
+    uint8_t out_b = (uint8_t)((uint32_t)led_b * scale / 1000U);
+
+    for (unsigned int i = 0; i < count; i++) {
+      axk_ws2812_set_pixel_color((uint8_t)i, out_r, out_g, out_b);
+    }
+    axk_ws2812_show_leds();
+    return;
+  }
+
+  if (mode == LED_ANIM_GRADIENT) {
+    /* 整条灯带同一颜色，色相平滑循环 */
+    period = 20000U - (uint32_t)led_anim_speed * 1500U;
+    phase = elapsed % period;
+    hsv_color_t hsv = {(float)(phase * 360U / period), 1.0f,
+                       (float)led_brightness / 100.0f};
+    color_t rgb = hsv_to_rgb(hsv);
+
+    for (unsigned int i = 0; i < count; i++) {
+      axk_ws2812_set_pixel_color((uint8_t)i, rgb.r, rgb.g, rgb.b);
+    }
+    axk_ws2812_show_leds();
+    return;
+  }
+
+  if (mode == LED_ANIM_RAINBOW) {
+    /* 色相沿灯带分布，并随 time offset 流动 */
+    period = 15000U - (uint32_t)led_anim_speed * 1200U;
+    phase = elapsed % period;
+    uint32_t offset = phase * 360U / period;
+
+    for (unsigned int i = 0; i < count; i++) {
+      uint32_t hue = (offset + (uint32_t)i * 360U / count) % 360U;
+      hsv_color_t hsv = {(float)hue, 1.0f,
+                         (float)led_brightness / 100.0f};
+      color_t rgb = hsv_to_rgb(hsv);
+      axk_ws2812_set_pixel_color((uint8_t)i, rgb.r, rgb.g, rgb.b);
+    }
+    axk_ws2812_show_leds();
+  }
+}
 
 static void ledstrip_set_handler(void *arg) {
   cJSON *root = (cJSON *)arg;
@@ -313,6 +478,7 @@ static void ledstrip_set_handler(void *arg) {
     const char *m = mode_item->valuestring;
     if (strcmp(m, "on") == 0) {
       /* 开灯：默认暖黄色 */
+      led_anim_stop();
       cJSON *br = cJSON_GetObjectItem(root, "brightness");
       if (br && cJSON_IsNumber(br)) led_brightness = (uint8_t)br->valueint;
       led_r = LED_WARM_R;
@@ -322,10 +488,40 @@ static void ledstrip_set_handler(void *arg) {
       snprintf(led_mode, sizeof(led_mode), "on");
       axk_ws2812_set_all_pixels_color(led_r, led_g, led_b, led_brightness / 100.0f);
     } else if (strcmp(m, "off") == 0) {
+      led_anim_stop();
       led_on = false;
       snprintf(led_mode, sizeof(led_mode), "off");
       axk_ws2812_set_all_pixels_color(0, 0, 0, 0.0f);
+    } else if (strcmp(m, "breath") == 0 || strcmp(m, "gradient") == 0 ||
+               strcmp(m, "rainbow") == 0) {
+      /* 动画预设：可选 r/g/b/brightness */
+      int r = led_r;
+      int g = led_g;
+      int b = led_b;
+      int br = led_brightness;
+      led_anim_t anim = LED_ANIM_BREATH;
+      cJSON *ri = cJSON_GetObjectItem(root, "r");
+      cJSON *gi = cJSON_GetObjectItem(root, "g");
+      cJSON *bi = cJSON_GetObjectItem(root, "b");
+      cJSON *bri = cJSON_GetObjectItem(root, "brightness");
+      if (ri && cJSON_IsNumber(ri)) r = ri->valueint;
+      if (gi && cJSON_IsNumber(gi)) g = gi->valueint;
+      if (bi && cJSON_IsNumber(bi)) b = bi->valueint;
+      if (bri && cJSON_IsNumber(bri)) br = bri->valueint;
+      if (r < 0) r = 0;
+      if (r > 255) r = 255;
+      if (g < 0) g = 0;
+      if (g > 255) g = 255;
+      if (b < 0) b = 0;
+      if (b > 255) b = 255;
+      if (br < 0) br = 0;
+      if (br > 100) br = 100;
+      if (strcmp(m, "gradient") == 0) anim = LED_ANIM_GRADIENT;
+      else if (strcmp(m, "rainbow") == 0) anim = LED_ANIM_RAINBOW;
+      led_anim_start_preset(anim, (uint8_t)r, (uint8_t)g, (uint8_t)b,
+                            (uint8_t)br, led_anim_speed);
     } else if (strcmp(m, "set") == 0) {
+      led_anim_stop();
       cJSON *r = cJSON_GetObjectItem(root, "r");
       cJSON *g = cJSON_GetObjectItem(root, "g");
       cJSON *b = cJSON_GetObjectItem(root, "b");
@@ -337,8 +533,20 @@ static void ledstrip_set_handler(void *arg) {
       cJSON *br = cJSON_GetObjectItem(root, "brightness");
       if (br && cJSON_IsNumber(br)) led_brightness = (uint8_t)br->valueint;
       axk_ws2812_set_all_pixels_color(led_r, led_g, led_b, led_brightness / 100.0f);
+    } else if (strcmp(m, "clock_on") == 0) {
+      /* 时钟电源：继电器吸合 */
+      axk_relay_set(1);
+      clock_power_response();
+      return;
+    } else if (strcmp(m, "clock_off") == 0) {
+      /* 时钟电源：继电器释放 */
+      axk_relay_set(0);
+      clock_power_response();
+      return;
+    } else if (strcmp(m, "clock_query") == 0) {
+      clock_power_response();
+      return;
     } else if (strcmp(m, "query") == 0) {
-      snprintf(led_mode, sizeof(led_mode), "query");
       /* 查询：返回简单键值状态（不含双引号，避免破坏 JSON） */
       {
         char rsp[256];
@@ -382,6 +590,546 @@ static void ledstrip_check_handler(void *arg) {
     "{\"mode\":\"%s\",\"on\":%s,\"r\":%d,\"g\":%d,\"b\":%d,\"brightness\":%d}",
     led_mode, led_on ? "true" : "false", led_r, led_g, led_b, led_brightness);
   emMCP_ResponseValue(buf);
+}
+
+/* ---- MQTT 下行命令处理 ---- */
+/* 从 key=value;key=value 里取整数 */
+static int mqtt_cmd_int(const char *payload, const char *key, int def) {
+  const char *p = strstr(payload, key);
+  if (p == NULL) return def;
+  p += strlen(key);
+  return atoi(p);
+}
+
+/* 从 key=value;... 里取字符串（到分号或结尾） */
+static bool mqtt_cmd_str(const char *payload, const char *key, char *out, size_t outlen) {
+  const char *p = strstr(payload, key);
+  size_t i = 0;
+
+  if (p == NULL || out == NULL || outlen == 0) return false;
+  p += strlen(key);
+  while (*p != '\0' && *p != ';' && (i + 1U) < outlen) {
+    out[i++] = *p++;
+  }
+  out[i] = '\0';
+  return i > 0;
+}
+
+/* 把 1 开始的 group 转成 0 开始的索引 */
+static int mqtt_group_index(const char *payload) {
+  int g = mqtt_cmd_int(payload, "group=", 1);
+  if (g < 1) g = 1;
+  return g - 1;
+}
+
+/* 判断指定码组是否存在（支持中间有空槽） */
+static bool ir_group_exists(int idx) {
+  uint8_t high = 0;
+  uint8_t low = 0;
+  return (idx >= 0) && (hxd039b2_group_get((uint8_t)idx, &high, &low) == 0);
+}
+
+/* 判断 MQTT 指令里是否显式带了 group= */
+static bool mqtt_has_group(const char *payload) {
+  return strstr(payload, "group=") != NULL;
+}
+
+/* 码库分页大小 */
+#define IR_LIB_BRANDS_PER_PAGE 8
+#define IR_LIB_CODES_PER_PAGE  8
+/* 主题：home/xemowo/test20/cmd
+ * 支持：
+ *   led=on / led=off
+ *   led=set;r=255;g=180;b=50;brightness=50
+ *   clock=on / clock=off
+ */
+static void wb2_mqtt_command(const char *payload) {
+  if (payload == NULL || payload[0] == '\0') {
+    return;
+  }
+
+  log_info("[MQTT CMD] %s", payload);
+
+  if (strcmp(payload, "led=on") == 0) {
+    led_anim_stop();
+    led_r = LED_WARM_R;
+    led_g = LED_WARM_G;
+    led_b = LED_WARM_B;
+    led_on = true;
+    snprintf(led_mode, sizeof(led_mode), "on");
+    axk_ws2812_set_all_pixels_color(led_r, led_g, led_b, led_brightness / 100.0f);
+    return;
+  }
+
+  if (strcmp(payload, "led=off") == 0) {
+    led_anim_stop();
+    led_on = false;
+    snprintf(led_mode, sizeof(led_mode), "off");
+    axk_ws2812_set_all_pixels_color(0, 0, 0, 0.0f);
+    return;
+  }
+
+  /* LED 动画预设：led=breath / led=gradient / led=rainbow
+   * 可选参数：r= g= b= brightness= speed=1~10 */
+  if (strncmp(payload, "led=breath", 10) == 0 ||
+      strncmp(payload, "led=gradient", 12) == 0 ||
+      strncmp(payload, "led=rainbow", 11) == 0) {
+    int r = mqtt_cmd_int(payload, "r=", led_r);
+    int g = mqtt_cmd_int(payload, "g=", led_g);
+    int b = mqtt_cmd_int(payload, "b=", led_b);
+    int br = mqtt_cmd_int(payload, "brightness=", led_brightness);
+    int sp = mqtt_cmd_int(payload, "speed=", led_anim_speed);
+    led_anim_t anim = LED_ANIM_BREATH;
+
+    if (r < 0) r = 0;
+    if (r > 255) r = 255;
+    if (g < 0) g = 0;
+    if (g > 255) g = 255;
+    if (b < 0) b = 0;
+    if (b > 255) b = 255;
+    if (br < 0) br = 0;
+    if (br > 100) br = 100;
+    if (sp < 1) sp = 1;
+    if (sp > 10) sp = 10;
+
+    if (strncmp(payload, "led=gradient", 12) == 0) anim = LED_ANIM_GRADIENT;
+    else if (strncmp(payload, "led=rainbow", 11) == 0) anim = LED_ANIM_RAINBOW;
+    led_anim_start_preset(anim, (uint8_t)r, (uint8_t)g, (uint8_t)b,
+                          (uint8_t)br, (uint8_t)sp);
+    return;
+  }
+
+  if (strncmp(payload, "led=set", 7) == 0) {
+    int r = led_r;
+    int g = led_g;
+    int b = led_b;
+    int br = led_brightness;
+    int n = sscanf(payload, "led=set;r=%d;g=%d;b=%d;brightness=%d", &r, &g, &b, &br);
+
+    if (n < 3) {
+      log_warn("[MQTT CMD] bad led=set: %s", payload);
+      return;
+    }
+    led_anim_stop();
+    if (r < 0) r = 0;
+    if (r > 255) r = 255;
+    if (g < 0) g = 0;
+    if (g > 255) g = 255;
+    if (b < 0) b = 0;
+    if (b > 255) b = 255;
+    if (br < 0) br = 0;
+    if (br > 100) br = 100;
+
+    led_r = (uint8_t)r;
+    led_g = (uint8_t)g;
+    led_b = (uint8_t)b;
+    if (n >= 4) led_brightness = (uint8_t)br;
+    led_on = true;
+    snprintf(led_mode, sizeof(led_mode), "set");
+    axk_ws2812_set_all_pixels_color(led_r, led_g, led_b, led_brightness / 100.0f);
+    return;
+  }
+
+  if (strncmp(payload, "led=brightness", 14) == 0) {
+    int br = mqtt_cmd_int(payload, "value=", led_brightness);
+    if (br < 0) br = 0;
+    if (br > 100) br = 100;
+    led_brightness = (uint8_t)br;
+    led_on = true;
+    /* 动画中只改亮度，下一帧自动生效；静态模式立即重绘 */
+    if (led_anim_mode == LED_ANIM_NONE) {
+      axk_ws2812_set_all_pixels_color(led_r, led_g, led_b, led_brightness / 100.0f);
+    }
+    return;
+  }
+
+  if (strcmp(payload, "led=query") == 0) {
+    char rsp[96];
+    snprintf(rsp, sizeof(rsp), "led=%s;r=%d;g=%d;b=%d;brightness=%d;mode=%s",
+             led_on ? "on" : "off", led_r, led_g, led_b, led_brightness, led_mode);
+    (void)axk_wb2_publish_text(rsp);
+    return;
+  }
+
+  if (strcmp(payload, "clock=on") == 0) {
+    axk_relay_set(1);
+    log_info("[MQTT CMD] clock on");
+    return;
+  }
+
+  if (strcmp(payload, "clock=off") == 0) {
+    axk_relay_set(0);
+    log_info("[MQTT CMD] clock off");
+    return;
+  }
+
+  if (strcmp(payload, "clock=query") == 0) {
+    uint8_t st = 0;
+    char rsp[32];
+    (void)axk_relay_get(&st);
+    snprintf(rsp, sizeof(rsp), "clock=%s", st ? "on" : "off");
+    (void)axk_wb2_publish_text(rsp);
+    return;
+  }
+
+  if (strcmp(payload, "clock=toggle") == 0) {
+    uint8_t st = 0;
+    char rsp[32];
+    (void)axk_relay_toggle();
+    (void)axk_relay_get(&st);
+    snprintf(rsp, sizeof(rsp), "clock=%s", st ? "on" : "off");
+    (void)axk_wb2_publish_text(rsp);
+    return;
+  }
+
+  /* ---- 空调/红外多码组 ---- */
+  if (strncmp(payload, "ac=", 3) == 0) {
+    char rsp[160];
+    int groups = hxd039b2_group_count();
+
+    /* 码库浏览：ac=lib[;page=N] 或 ac=lib;brand=gree[;page=N] */
+    if (strncmp(payload, "ac=lib", 6) == 0) {
+      char brand[16] = {0};
+      int page = mqtt_cmd_int(payload, "page=", 1);
+      int total = 0;
+      int pages = 1;
+      int start = 0;
+      int cnt = 0;
+      int n = 0;
+
+      if (page < 1) page = 1;
+
+      if (mqtt_cmd_str(payload, "brand=", brand, sizeof(brand))) {
+        int brand_idx = axk_hxd_lib_find_brand(brand);
+        if (brand_idx < 0) {
+          (void)axk_wb2_publish_text("ac=lib;result=no_brand");
+          return;
+        }
+        total = axk_hxd_lib_brand_code_count(brand_idx);
+        pages = (total + IR_LIB_CODES_PER_PAGE - 1) / IR_LIB_CODES_PER_PAGE;
+        if (page > pages) page = pages;
+        start = (page - 1) * IR_LIB_CODES_PER_PAGE;
+        cnt = total - start;
+        if (cnt > IR_LIB_CODES_PER_PAGE) cnt = IR_LIB_CODES_PER_PAGE;
+        n = snprintf(rsp, sizeof(rsp), "brand=%s;count=%d;page=%d/%d;codes=",
+                     axk_hxd_lib_brand_name(brand_idx), total, page, pages);
+        for (int i = 0; i < cnt && n < (int)sizeof(rsp) - 8; i++) {
+          n += snprintf(rsp + n, sizeof(rsp) - (size_t)n, i ? ",%d" : "%d",
+                        axk_hxd_lib_brand_code(brand_idx, start + i));
+        }
+        (void)axk_wb2_publish_text(rsp);
+        return;
+      }
+
+      total = axk_hxd_lib_brand_count();
+      pages = (total + IR_LIB_BRANDS_PER_PAGE - 1) / IR_LIB_BRANDS_PER_PAGE;
+      if (page > pages) page = pages;
+      start = (page - 1) * IR_LIB_BRANDS_PER_PAGE;
+      cnt = total - start;
+      if (cnt > IR_LIB_BRANDS_PER_PAGE) cnt = IR_LIB_BRANDS_PER_PAGE;
+      n = snprintf(rsp, sizeof(rsp), "ac_lib=%d;page=%d/%d;b=", total, page, pages);
+      for (int i = 0; i < cnt && n < (int)sizeof(rsp) - 12; i++) {
+        n += snprintf(rsp + n, sizeof(rsp) - (size_t)n, i ? ",%s" : "%s",
+                      axk_hxd_lib_brand_name(start + i));
+      }
+      (void)axk_wb2_publish_text(rsp);
+      return;
+    }
+
+    /* 码库直选：ac=use;id=830 / ac=use;brand=gree;n=1 / ac=use;clear / ac=use */
+    if (strncmp(payload, "ac=use", 6) == 0) {
+      char brand[16] = {0};
+      char id_buf[12] = {0};
+      int direct_idx = hxd039b2_direct_index();
+
+      if (strstr(payload, "clear") != NULL) {
+        hxd039b2_clear_direct();
+        (void)axk_wb2_publish_text("ac=use=clear");
+        return;
+      }
+      if (strcmp(payload, "ac=use") == 0 || strstr(payload, "query") != NULL) {
+        if (direct_idx >= 0) {
+          snprintf(rsp, sizeof(rsp), "ac_use=%04X", (unsigned)direct_idx);
+        } else {
+          snprintf(rsp, sizeof(rsp), "ac_use=--");
+        }
+        (void)axk_wb2_publish_text(rsp);
+        return;
+      }
+      if (mqtt_cmd_str(payload, "id=", id_buf, sizeof(id_buf))) {
+        unsigned long value = strtoul(id_buf, NULL, 0);
+        if (value > 0xFFFFUL) {
+          (void)axk_wb2_publish_text("ac=use;result=bad_id");
+        } else {
+          hxd039b2_select_index((uint16_t)value);
+          snprintf(rsp, sizeof(rsp), "ac=use=%04X;result=ok", (unsigned)value);
+          (void)axk_wb2_publish_text(rsp);
+        }
+        return;
+      }
+      if (mqtt_cmd_str(payload, "brand=", brand, sizeof(brand))) {
+        int brand_idx = axk_hxd_lib_find_brand(brand);
+        int n = mqtt_cmd_int(payload, "n=", 1);
+        int count = (brand_idx >= 0) ? axk_hxd_lib_brand_code_count(brand_idx) : 0;
+        int code = axk_hxd_lib_brand_code(brand_idx, n - 1);
+        if (brand_idx < 0 || n < 1 || n > count || code < 0) {
+          (void)axk_wb2_publish_text("ac=use;result=no_index");
+        } else {
+          hxd039b2_select_index((uint16_t)code);
+          snprintf(rsp, sizeof(rsp), "ac=use=%04X;brand=%s;n=%d",
+                   (unsigned)code, axk_hxd_lib_brand_name(brand_idx), n);
+          (void)axk_wb2_publish_text(rsp);
+        }
+        return;
+      }
+      (void)axk_wb2_publish_text("ac=use;result=error");
+      return;
+    }
+
+    if (strcmp(payload, "ac=list") == 0 || strcmp(payload, "ac=query") == 0) {
+      int n = snprintf(rsp, sizeof(rsp), "ac_count=%d", groups);
+      for (int i = 0; i < HXD_AC_GROUP_MAX && n < (int)sizeof(rsp) - 12; i++) {
+        uint8_t h = 0;
+        uint8_t l = 0;
+        if (hxd039b2_group_get((uint8_t)i, &h, &l) == 0) {
+          n += snprintf(rsp + n, sizeof(rsp) - (size_t)n, ";g%d=%02X%02X", i + 1, h, l);
+        }
+      }
+      (void)axk_wb2_publish_text(rsp);
+      return;
+    }
+
+    if (strcmp(payload, "ac=clear") == 0) {
+      hxd039b2_clear_all();
+      (void)axk_wb2_publish_text("ac=clear;result=ok");
+      return;
+    }
+
+    if (strncmp(payload, "ac=learn", 8) == 0) {
+      int idx = mqtt_group_index(payload);
+      if (idx < 0 || idx >= HXD_AC_GROUP_MAX || hxd039b2_learn_slot((uint8_t)idx) != 0) {
+        snprintf(rsp, sizeof(rsp), "ac=learn;group=%d;result=error", idx + 1);
+      } else {
+        snprintf(rsp, sizeof(rsp), "ac=learn;group=%d;result=start", idx + 1);
+      }
+      (void)axk_wb2_publish_text(rsp);
+      return;
+    }
+
+    if (strstr(payload, "ac=on") != NULL || strstr(payload, "ac=off") != NULL) {
+      uint8_t cmd = (strstr(payload, "ac=on") != NULL)
+                      ? (uint8_t)HXD_AC_POWER_ON : (uint8_t)HXD_AC_POWER_OFF;
+      const char *cmd_str = (cmd == (uint8_t)HXD_AC_POWER_ON) ? "on" : "off";
+      int ret = 0;
+
+      if (strstr(payload, "group=") != NULL) {
+        int idx = mqtt_group_index(payload);
+        if (!ir_group_exists(idx)) {
+          snprintf(rsp, sizeof(rsp), "ac=group%d;cmd=%s;result=no_group", idx + 1, cmd_str);
+        } else {
+          ret = hxd039b2_send_group((uint8_t)idx, cmd);
+          snprintf(rsp, sizeof(rsp), "ac=group%d;cmd=%s;result=%s",
+                   idx + 1, cmd_str, ret == 0 ? "ok" : "error");
+        }
+      } else if (hxd039b2_direct_active()) {
+        hxd039b2_send_cmd(cmd);
+        snprintf(rsp, sizeof(rsp), "ac=lib;index=%04X;cmd=%s;result=ok",
+                 (unsigned)hxd039b2_direct_index(), cmd_str);
+      } else if (groups > 0) {
+        ret = hxd039b2_send_all(cmd);
+        snprintf(rsp, sizeof(rsp), "ac=all;cmd=%s;groups=%d;result=%s",
+                 cmd_str, ret < 0 ? 0 : ret, ret < 0 ? "error" : "ok");
+      } else {
+        hxd039b2_send_cmd(cmd);
+        snprintf(rsp, sizeof(rsp), "ac=default;cmd=%s;result=ok", cmd_str);
+      }
+      (void)axk_wb2_publish_text(rsp);
+      return;
+    }
+
+    if (strncmp(payload, "ac=temp", 7) == 0) {
+      int idx = mqtt_group_index(payload);
+      int temp = mqtt_cmd_int(payload, "value=", 26);
+      int ret = -1;
+      bool direct = !mqtt_has_group(payload) && hxd039b2_direct_active();
+      if (temp < 16) temp = 16;
+      if (temp > 31) temp = 31;
+      if (direct) {
+        hxd039b2_send_cmd((uint8_t)(0x40 + (temp - 16)));
+        ret = 0;
+      } else if (ir_group_exists(idx)) {
+        ret = hxd039b2_send_group((uint8_t)idx, (uint8_t)(0x40 + (temp - 16)));
+      }
+      if (direct) {
+        snprintf(rsp, sizeof(rsp), "ac=temp;index=%04X;value=%d;result=%s",
+                 (unsigned)hxd039b2_direct_index(), temp, ret == 0 ? "ok" : "error");
+      } else {
+        snprintf(rsp, sizeof(rsp), "ac=temp;group=%d;value=%d;result=%s",
+                 idx + 1, temp, ret == 0 ? "ok" : "error");
+      }
+      (void)axk_wb2_publish_text(rsp);
+      return;
+    }
+
+    if (strncmp(payload, "ac=mode", 7) == 0) {
+      char val[8] = {0};
+      int idx = mqtt_group_index(payload);
+      uint8_t cmd = 0;
+      int ret = -1;
+      bool direct = !mqtt_has_group(payload) && hxd039b2_direct_active();
+      if (mqtt_cmd_str(payload, "value=", val, sizeof(val))) {
+        if (strcmp(val, "auto") == 0) cmd = (uint8_t)HXD_AC_MODE_AUTO;
+        else if (strcmp(val, "cool") == 0) cmd = (uint8_t)HXD_AC_MODE_COOL;
+        else if (strcmp(val, "dry") == 0) cmd = (uint8_t)HXD_AC_MODE_DRY;
+        else if (strcmp(val, "fan") == 0) cmd = (uint8_t)HXD_AC_MODE_FAN;
+        else if (strcmp(val, "heat") == 0) cmd = (uint8_t)HXD_AC_MODE_HEAT;
+      }
+      if (cmd != 0 && direct) {
+        hxd039b2_send_cmd(cmd);
+        ret = 0;
+      } else if (cmd != 0 && ir_group_exists(idx)) {
+        ret = hxd039b2_send_group((uint8_t)idx, cmd);
+      }
+      if (direct) {
+        snprintf(rsp, sizeof(rsp), "ac=mode;index=%04X;value=%s;result=%s",
+                 (unsigned)hxd039b2_direct_index(), val[0] ? val : "?", ret == 0 ? "ok" : "error");
+      } else {
+        snprintf(rsp, sizeof(rsp), "ac=mode;group=%d;value=%s;result=%s",
+                 idx + 1, val[0] ? val : "?", ret == 0 ? "ok" : "error");
+      }
+      (void)axk_wb2_publish_text(rsp);
+      return;
+    }
+
+    if (strncmp(payload, "ac=fan", 6) == 0) {
+      char val[8] = {0};
+      int idx = mqtt_group_index(payload);
+      uint8_t cmd = 0;
+      int ret = -1;
+      bool direct = !mqtt_has_group(payload) && hxd039b2_direct_active();
+      if (mqtt_cmd_str(payload, "value=", val, sizeof(val))) {
+        if (strcmp(val, "auto") == 0) cmd = (uint8_t)HXD_AC_FAN_AUTO;
+        else if (strcmp(val, "low") == 0) cmd = (uint8_t)HXD_AC_FAN_LOW;
+        else if (strcmp(val, "mid") == 0) cmd = (uint8_t)HXD_AC_FAN_MID;
+        else if (strcmp(val, "high") == 0) cmd = (uint8_t)HXD_AC_FAN_HIGH;
+      }
+      if (cmd != 0 && direct) {
+        hxd039b2_send_cmd(cmd);
+        ret = 0;
+      } else if (cmd != 0 && ir_group_exists(idx)) {
+        ret = hxd039b2_send_group((uint8_t)idx, cmd);
+      }
+      if (direct) {
+        snprintf(rsp, sizeof(rsp), "ac=fan;index=%04X;value=%s;result=%s",
+                 (unsigned)hxd039b2_direct_index(), val[0] ? val : "?", ret == 0 ? "ok" : "error");
+      } else {
+        snprintf(rsp, sizeof(rsp), "ac=fan;group=%d;value=%s;result=%s",
+                 idx + 1, val[0] ? val : "?", ret == 0 ? "ok" : "error");
+      }
+      (void)axk_wb2_publish_text(rsp);
+      return;
+    }
+
+    log_warn("[MQTT CMD] unknown ac: %s", payload);
+    return;
+  }
+
+  /* ---- 雷达自动联动开关 ---- */
+  if (strncmp(payload, "radar=auto", 10) == 0) {
+    char rsp[80];
+    int enter_s = mqtt_cmd_int(payload, "enter=", 0);
+    int leave_s = mqtt_cmd_int(payload, "leave=", 0);
+
+    if (enter_s > 0) {
+      if (enter_s > 3600) enter_s = 3600;
+      radar_enter_ms = (uint32_t)enter_s * 1000U;
+    }
+    if (leave_s > 0) {
+      if (leave_s > 3600) leave_s = 3600;
+      radar_leave_ms = (uint32_t)leave_s * 1000U;
+    }
+
+    if (strstr(payload, ";on") != NULL) {
+      radar_auto_enabled = true;
+      radar_auto_active = false;
+      radar_auto_sample = axk_radar_is_present();
+      radar_auto_since = HAL_GetTick();
+      log_info("[RADAR] auto enabled, enter=%lus leave=%lus",
+               (unsigned long)(radar_enter_ms / 1000U),
+               (unsigned long)(radar_leave_ms / 1000U));
+    } else if (strstr(payload, ";off") != NULL) {
+      radar_auto_enabled = false;
+      radar_auto_active = false;
+      log_info("[RADAR] auto disabled");
+    }
+
+    snprintf(rsp, sizeof(rsp), "radar_auto=%s;enter=%lu;leave=%lu;present=%d",
+             radar_auto_enabled ? "on" : "off",
+             (unsigned long)(radar_enter_ms / 1000U),
+             (unsigned long)(radar_leave_ms / 1000U),
+             axk_radar_is_present() ? 1 : 0);
+    (void)axk_wb2_publish_text(rsp);
+    return;
+  }
+
+  /* ---- 雷达查询 ---- */
+  if (strcmp(payload, "radar=query") == 0) {
+    char rsp[32];
+    snprintf(rsp, sizeof(rsp), "presence=%d", radar_last_present ? 1 : 0);
+    (void)axk_wb2_publish_text(rsp);
+    return;
+  }
+
+  /* ---- 传感器/网络查询 ---- */
+  if (strcmp(payload, "sensor=query") == 0 || strcmp(payload, "env=query") == 0 ||
+      strcmp(payload, "status=query") == 0) {
+    char rsp[160];
+    uint8_t relay = 0;
+    axk_wb2_status_t st;
+    int t10 = (int)((g_temp < 0 ? -g_temp : g_temp) * 10.0 + 0.5);
+    int h10 = (int)(g_hum * 10.0 + 0.5);
+    (void)axk_relay_get(&relay);
+    memset(&st, 0, sizeof(st));
+    (void)axk_wb2_get_status(&st);
+    snprintf(rsp, sizeof(rsp),
+             "temp=%s%d.%d;hum=%d.%d;presence=%d;relay=%d;ntp=%s",
+             g_temp < 0 ? "-" : "", t10 / 10, t10 % 10,
+             h10 / 10, h10 % 10,
+             radar_last_present ? 1 : 0, relay ? 1 : 0,
+             st.NTP_TIME[0] ? st.NTP_TIME : "--");
+    (void)axk_wb2_publish_text(rsp);
+    return;
+  }
+
+  if (strcmp(payload, "ntp=query") == 0) {
+    char rsp[64];
+    axk_wb2_status_t st;
+    memset(&st, 0, sizeof(st));
+    (void)axk_wb2_get_status(&st);
+    snprintf(rsp, sizeof(rsp), "ntp=%s", st.NTP_TIME[0] ? st.NTP_TIME : "--");
+    (void)axk_wb2_publish_text(rsp);
+    return;
+  }
+
+  if (strcmp(payload, "net=query") == 0) {
+    char rsp[128];
+    axk_wb2_status_t st;
+    memset(&st, 0, sizeof(st));
+    (void)axk_wb2_get_status(&st);
+    snprintf(rsp, sizeof(rsp), "wifi=%s;mqtt=%s;ntp=%s",
+             st.WIFI_GOT_IP ? "ok" : "down",
+             st.MQTT_CONNECTED ? "ok" : "down",
+             st.NTP_TIME[0] ? st.NTP_TIME : "--");
+    (void)axk_wb2_publish_text(rsp);
+    return;
+  }
+
+  if (strcmp(payload, "help") == 0) {
+    (void)axk_wb2_publish_text("cmd=led,clock,ac,sensor,radar,ntp,net");
+    return;
+  }
+
+  log_warn("[MQTT CMD] unknown: %s", payload);
 }
 
 /* 从 MCP Text 的 text 字段里提取真正要显示的文字。
@@ -1624,11 +2372,136 @@ static void draw_emoji_page(void) {
   const char *label = emoji_labels[emoji_demo_idx];
   uint8_t w = emoji_label_width(label);
 
-  axk_ssd1306_show_utf8_str(0, 0, "# AI表情 10/10");
+  axk_ssd1306_show_utf8_str(0, 0, "# AI表情 10/11");
   emoji_draw_face(emoji_demo_idx);
   emoji_blit(EMOJI_X, EMOJI_PAGE);
   emoji_clear_label_line();
   axk_ssd1306_show_utf8_str(w < 128 ? (uint8_t)((128 - w) / 2) : 0, 6, label);
+}
+
+/* 刷新网络状态页面的动态数据行 */
+static void draw_network_values(void) {
+  axk_wb2_status_t st;
+  char buf[40];
+  const char *wifi = "未连接";
+  const char *mqtt = "未连接";
+  const char *ntp = "--";
+
+  memset(&st, 0, sizeof(st));
+  taskENTER_CRITICAL();
+  (void)axk_wb2_get_status(&st);
+  taskEXIT_CRITICAL();
+
+  if (st.PROVISIONING) {
+    wifi = "配网中";
+  } else if (st.WIFI_GOT_IP) {
+    wifi = "OK";
+  }
+  if (st.MQTT_CONNECTED) {
+    mqtt = "OK";
+  }
+  if (st.NTP_TIME[0] != '\0') {
+    ntp = st.NTP_TIME;
+  }
+
+  snprintf(buf, sizeof(buf), "WiFi:%-8s  ", wifi);
+  axk_ssd1306_show_utf8_str(0, 2, buf);
+  snprintf(buf, sizeof(buf), "MQTT:%-8s  ", mqtt);
+  axk_ssd1306_show_utf8_str(0, 4, buf);
+
+  /* 只显示 NTP 里的 HH:MM:SS 部分，避免整行超过 128 像素 */
+  {
+    const char *p = strchr(ntp, ':');
+    if (p != NULL && p >= ntp + 2) {
+      p -= 2;
+      snprintf(buf, sizeof(buf), "NTP:%.8s", p);
+    } else {
+      snprintf(buf, sizeof(buf), "NTP:--");
+    }
+  }
+  axk_ssd1306_show_utf8_str(0, 6, buf);
+}
+
+/* 显示红外学习状态（第 9 页第 3 行） */
+static void draw_ir_status(void) {
+  char buf[32];
+  int st = hxd039b2_learn_state();
+  int active = hxd039b2_active_group();
+  int direct = hxd039b2_direct_index();
+
+  if (direct >= 0 && st != HXD_LEARN_ACTIVE) {
+    snprintf(buf, sizeof(buf), "  直选:%04X    ", (unsigned)direct);
+    axk_ssd1306_show_utf8_str(0, 2, buf);
+    return;
+  }
+
+  switch (st) {
+  case HXD_LEARN_ACTIVE:
+    axk_ssd1306_show_utf8_str(0, 2, "  学习中...");
+    break;
+  case HXD_LEARN_DONE:
+    if (active >= 0) {
+      snprintf(buf, sizeof(buf), "  完成 组%d     ", active + 1);
+    } else {
+      snprintf(buf, sizeof(buf), "  学习完成!    ");
+    }
+    axk_ssd1306_show_utf8_str(0, 2, buf);
+    break;
+  case HXD_LEARN_TIMEOUT:
+    axk_ssd1306_show_utf8_str(0, 2, "  超时,按键重试");
+    break;
+  default:
+    axk_ssd1306_show_utf8_str(0, 2, "  按键进入学习");
+    break;
+  }
+}
+
+/* 显示码组列表：每屏 4 组，超过 4 组每 3 秒自动翻页 */
+static void draw_ir_groups(void) {
+  char buf[32];
+  int max_slot = 0;
+  uint8_t pages = 1U;
+  uint32_t now = HAL_GetTick();
+
+  for (int i = 0; i < HXD_AC_GROUP_MAX; i++) {
+    uint8_t high = 0;
+    uint8_t low = 0;
+    if (hxd039b2_group_get((uint8_t)i, &high, &low) == 0) {
+      max_slot = i;
+    }
+  }
+  if (max_slot > 3) {
+    pages = 2U;
+  }
+
+  if (ir_group_view_tick == 0U) {
+    ir_group_view_tick = now;
+  }
+  if (pages > 1U && (now - ir_group_view_tick) >= 3000U) {
+    ir_group_view_tick = now;
+    ir_group_view_page = (uint8_t)((ir_group_view_page + 1U) % pages);
+  }
+  if (pages == 1U) {
+    ir_group_view_page = 0;
+  }
+
+  for (uint8_t line = 0; line < 2U; line++) {
+    int len = 0;
+    buf[0] = '\0';
+    for (uint8_t col = 0; col < 2U; col++) {
+      uint8_t idx = (uint8_t)(ir_group_view_page * 4U + line * 2U + col);
+      uint8_t high = 0;
+      uint8_t low = 0;
+      if (hxd039b2_group_get(idx, &high, &low) == 0) {
+        len += snprintf(buf + len, sizeof(buf) - (size_t)len, "%s%d:%02X%02X",
+                        len ? " " : "", (int)idx + 1, high, low);
+      } else {
+        len += snprintf(buf + len, sizeof(buf) - (size_t)len, "%s%d:----",
+                        len ? " " : "", (int)idx + 1);
+      }
+    }
+    axk_ssd1306_show_utf8_str(0, (uint8_t)(4U + line * 2U), buf);
+  }
 }
 
 static void draw_value_line(void) {
@@ -1714,25 +2587,18 @@ static void draw_value_line(void) {
     }
     break;
   }
-  case 8: {
-    int st = hxd039b2_learn_state();
-    switch (st) {
-    case HXD_LEARN_ACTIVE: {
-      snprintf(buf, sizeof(buf), "  BUSY=%d 等待中", hxd039b2_busy_state());
-      axk_ssd1306_show_utf8_str(0, 6, buf);
-      break;
-    }
-    case HXD_LEARN_DONE:   axk_ssd1306_show_utf8_str(0, 6, "  按键重新学习"); break;
-    case HXD_LEARN_TIMEOUT: axk_ssd1306_show_utf8_str(0, 6, "  超时, 按键重试"); break;
-    default:               axk_ssd1306_show_utf8_str(0, 6, "  按键进入学习"); break;
-    }
+  case 8:
+    draw_ir_status();
+    draw_ir_groups();
     break;
-  }
   case 9:
     /* 自动轮播：每次刷新切下一张表情。
      * 表情区 72x32 每次整块覆盖，标签行单独清，避免整屏闪烁。 */
     emoji_demo_idx = (uint8_t)((emoji_demo_idx + 1) % EMOJI_COUNT);
     draw_emoji_page();
+    break;
+  case 10:
+    draw_network_values();
     break;
   }
 }
@@ -1747,7 +2613,7 @@ static void draw_page_full(void) {
     ai_face_page_draw();
     break;
   case 1:
-    axk_ssd1306_show_utf8_str(0,0,"# 温度      2/10");
+    axk_ssd1306_show_utf8_str(0,0,"# 温度      2/11");
     { uint8_t ti=(uint8_t)g_temp; uint8_t td=((uint8_t)(g_temp*10))%10;
       snprintf(buf,sizeof(buf),"    T:%2d.%d C    ",ti,td); }
     axk_ssd1306_show_utf8_str(0,2,buf);
@@ -1755,7 +2621,7 @@ static void draw_page_full(void) {
     axk_ssd1306_show_utf8_str(0,6,sht30_is_init?"  SHT3x | OK       ":"SHT3x | ERR      ");
     break;
   case 2:
-    axk_ssd1306_show_utf8_str(0,0,"# 湿度      3/10");
+    axk_ssd1306_show_utf8_str(0,0,"# 湿度      3/11");
     { uint8_t hi=(uint8_t)g_hum; uint8_t hd=((uint8_t)(g_hum*10))%10;
       snprintf(buf,sizeof(buf),"    H:%2d.%d %%   ",hi,hd); }
     axk_ssd1306_show_utf8_str(0,2,buf);
@@ -1777,7 +2643,7 @@ static void draw_page_full(void) {
     case eDeleted: stateStr="已删除"; break;
     default: break;
     }
-    axk_ssd1306_show_utf8_str(0,0,"# 任务监控  4/10");
+    axk_ssd1306_show_utf8_str(0,0,"# 任务监控  4/11");
     snprintf(buf,sizeof(buf),"  %-14s",t->pcTaskName); axk_ssd1306_show_utf8_str(0,2,buf);
     snprintf(buf,sizeof(buf),"  状态 %s     ",stateStr); axk_ssd1306_show_utf8_str(0,4,buf);
     snprintf(buf,sizeof(buf),"  优先%2u栈余%4u",
@@ -1788,12 +2654,12 @@ static void draw_page_full(void) {
   case 4: {
     const char *raw=(uart_data_buf&&uart_data_buf[0])?uart_data_buf:"(空)";
     scroll_offset=0;scroll_dir=1;
-    axk_ssd1306_show_utf8_str(0,0,"# UART数据  5/10");
+    axk_ssd1306_show_utf8_str(0,0,"# UART数据  5/11");
     snprintf(buf,sizeof(buf),"%.14s",raw); axk_ssd1306_show_utf8_str(0,2,buf);
     break;
   }
   case 5: {
-    axk_ssd1306_show_utf8_str(0,0,"# AI模块    6/10");
+    axk_ssd1306_show_utf8_str(0,0,"# AI模块    6/11");
     snprintf(buf,sizeof(buf),"状态 %-14s",ai_event_text); axk_ssd1306_show_utf8_str(0,2,buf);
     snprintf(buf,sizeof(buf),"WiFi %-12s",ai_wifi_status); axk_ssd1306_show_utf8_str(0,4,buf);
     snprintf(buf,sizeof(buf),"%.14s",mcp_text_buf[0]?mcp_text_buf:"(无文本)");
@@ -1806,7 +2672,7 @@ static void draw_page_full(void) {
     break;
 #else
   case 6:
-    axk_ssd1306_show_utf8_str(0,0,"# 猫咪动画  7/10");
+    axk_ssd1306_show_utf8_str(0,0,"# 猫咪动画  7/11");
     axk_ssd1306_show_utf8_str(0,3,"  动画已禁用");
     axk_ssd1306_show_utf8_str(0,5,"  请按键切换");
     break;
@@ -1817,7 +2683,7 @@ static void draw_page_full(void) {
     for (int i = 0; i < MCP_SERVER_TOOL_NUMBLE_MAX; i++) {
       if (mcp_tool_arry[i].name != NULL) tool_count++;
     }
-    axk_ssd1306_show_utf8_str(0, 0, "# MCP工具   8/10");
+    axk_ssd1306_show_utf8_str(0, 0, "# MCP工具   8/11");
     snprintf(buf, sizeof(buf), "已注册: %d 个", tool_count);
     axk_ssd1306_show_utf8_str(0, 2, buf);
     if (tool_count == 0) {
@@ -1834,37 +2700,23 @@ static void draw_page_full(void) {
     }
     break;
   }
-  case 8: {
-    axk_ssd1306_show_utf8_str(0, 0, "# IR学习   9/10");
-    uint8_t cg[2];
-    hxd039b2_get_codeGrud(cg);
-    int st = hxd039b2_learn_state();
-    switch (st) {
-    case HXD_LEARN_ACTIVE:
-      axk_ssd1306_show_utf8_str(0, 2, "  学习中...");
-      axk_ssd1306_show_utf8_str(0, 4, "  请按遥控器开关");
-      break;
-    case HXD_LEARN_DONE:
-      snprintf(buf, sizeof(buf), "  码组: %02X %02X  ", cg[0], cg[1]);
-      axk_ssd1306_show_utf8_str(0, 2, "  学习完成!");
-      axk_ssd1306_show_utf8_str(0, 4, buf);
-      break;
-    case HXD_LEARN_TIMEOUT:
-      axk_ssd1306_show_utf8_str(0, 2, "  学习超时!");
-      axk_ssd1306_show_utf8_str(0, 4, "  没收到遥控信号");
-      break;
-    default:
-      axk_ssd1306_show_utf8_str(0, 2, "  按BTN进入学习");
-      snprintf(buf, sizeof(buf), "  当前: %02X %02X  ", cg[0], cg[1]);
-      axk_ssd1306_show_utf8_str(0, 4, buf);
-      break;
-    }
+  case 8:
+    axk_ssd1306_show_utf8_str(0, 0, "# IR学习   9/11");
+    /* 每次进入本页从第一屏码组开始显示 */
+    ir_group_view_tick = 0;
+    ir_group_view_page = 0;
+    draw_ir_status();
+    draw_ir_groups();
     break;
-  }
   case 9:
     /* AI 表情演示页：进入时从第一张开始，之后每秒自动轮播 */
     emoji_demo_idx = 0;
     draw_emoji_page();
+    break;
+  case 10:
+    axk_ssd1306_show_utf8_str(0, 0, "# 网络状态 11/11");
+    axk_ssd1306_show_utf8_str(0, 1, "----------------");
+    draw_network_values();
     break;
   }
 }
@@ -1923,13 +2775,94 @@ static void send_mcp_tool_list(void) {
     "mcp-tool "
     "{\"role\":\"MCU\",\"msgType\":\"MCP\",\"data\":"
     "{\"tools\":["
-    "{\"name\":\"ac\",\"description\":\"空调控制，可开关机、设温度、切模式、调风速，一次可传多个参数\",\"inputSchema\":{\"properties\":{\"power\":{\"description\":\"on打开/off关闭(可选)\",\"type\":\"string\"},\"temperature\":{\"description\":\"目标温度16-31(可选)\",\"type\":\"number\"},\"mode\":{\"description\":\"auto/cool/dry/fan/heat(可选)\",\"type\":\"string\"},\"fan\":{\"description\":\"auto/low/mid/high(可选)\",\"type\":\"string\"}}}},"
-    "{\"name\":\"ledstrip\",\"description\":\"WS2812灯带开关、颜色和亮度控制。开灯默认暖黄色，关灯完全熄灭\",\"inputSchema\":{\"properties\":{\"mode\":{\"description\":\"on开灯(默认暖黄色)/off关灯(完全熄灭)/set设置颜色/query查询状态\",\"type\":\"string\"},\"r\":{\"description\":\"红色0-255(mode=set时)\",\"type\":\"number\"},\"g\":{\"description\":\"绿色0-255(mode=set时)\",\"type\":\"number\"},\"b\":{\"description\":\"蓝色0-255(mode=set时)\",\"type\":\"number\"},\"brightness\":{\"description\":\"亮度0-100\",\"type\":\"number\"}}}},"
-    "{\"name\":\"temperature_humidity\",\"description\":\"查询当前环境温度和湿度\",\"inputSchema\":{\"properties\":{\"query\":{\"description\":\"固定填all即可(可选)\",\"type\":\"string\"}}}}"
+    "{\"name\":\"ac\",\"description\":\"空调：开关/温度/模式/风速\",\"inputSchema\":{\"properties\":{\"power\":{\"description\":\"on/off\",\"type\":\"string\"},\"temperature\":{\"description\":\"16-31\",\"type\":\"number\"},\"mode\":{\"description\":\"auto/cool/dry/fan/heat\",\"type\":\"string\"},\"fan\":{\"description\":\"auto/low/mid/high\",\"type\":\"string\"}}}},"
+    "{\"name\":\"ledstrip\",\"description\":\"灯带：开关/颜色/亮度；时钟：clock_on打开/clock_off关闭/clock_query查询\",\"inputSchema\":{\"properties\":{\"mode\":{\"description\":\"on/off/set/query/clock_on/clock_off/clock_query\",\"type\":\"string\"},\"r\":{\"description\":\"0-255\",\"type\":\"number\"},\"g\":{\"description\":\"0-255\",\"type\":\"number\"},\"b\":{\"description\":\"0-255\",\"type\":\"number\"},\"brightness\":{\"description\":\"0-100\",\"type\":\"number\"}}}},"
+    "{\"name\":\"temperature_humidity\",\"description\":\"查询当前环境温度和湿度\",\"inputSchema\":{\"properties\":{}}}"
     "]}}";
   uartPortSendData((char *)mcp_tools_fmt, strlen(mcp_tools_fmt));
   uartPortSendData("\r\n", 2);
-  log_info("[MCP] mcp-tool sent (3 tools)");
+  log_info("[MCP] mcp-tool sent (3 tools, %d bytes)", (int)strlen(mcp_tools_fmt));
+}
+
+/**
+ * @brief 执行/撤销雷达联动动作
+ *
+ * @param[in] devices_on true=开灯/开时钟/开空调，false=全部关闭
+ * @return 无
+ * @note 空调只控制当前码组或码库直选型号，不会遍历所有学习组。
+ */
+static void radar_auto_apply(bool devices_on)
+{
+  uint8_t cmd = devices_on ? (uint8_t)HXD_AC_POWER_ON : (uint8_t)HXD_AC_POWER_OFF;
+
+  led_anim_stop();
+  if (devices_on) {
+    led_r = LED_WARM_R;
+    led_g = LED_WARM_G;
+    led_b = LED_WARM_B;
+    led_on = true;
+    snprintf(led_mode, sizeof(led_mode), "on");
+    axk_ws2812_set_all_pixels_color(led_r, led_g, led_b, led_brightness / 100.0f);
+    axk_relay_set(1);
+    log_info("[RADAR] auto: devices ON");
+  } else {
+    led_on = false;
+    snprintf(led_mode, sizeof(led_mode), "off");
+    axk_ws2812_set_all_pixels_color(0, 0, 0, 0.0f);
+    axk_relay_set(0);
+    log_info("[RADAR] auto: devices OFF");
+  }
+
+  if (hxd039b2_direct_active()) {
+    hxd039b2_send_cmd(cmd);
+  } else {
+    int act = hxd039b2_active_group();
+    if (act >= 0) {
+      (void)hxd039b2_send_group((uint8_t)act, cmd);
+    } else {
+      hxd039b2_send_cmd(cmd);
+    }
+  }
+}
+
+/* 轮询雷达；状态变化并稳定 3 次后，只在串口打印一行；
+ * 同时运行“有人延时开、无人延时关”的自动联动状态机。 */
+static void radar_poll(void)
+{
+  bool now_present = axk_radar_is_present();
+  uint32_t now = HAL_GetTick();
+
+  if(now_present != radar_last_present){
+    if(++radar_debounce_cnt >= 3){
+      radar_last_present = now_present;
+      radar_debounce_cnt = 0;
+      log_info(">>> 雷达: %s", now_present ? "有人" : "无人");
+    }
+  }else{
+    radar_debounce_cnt = 0;
+  }
+
+  if (!radar_auto_enabled) {
+    radar_auto_sample = now_present;
+    radar_auto_since = now;
+    return;
+  }
+
+  if (now_present != radar_auto_sample) {
+    radar_auto_sample = now_present;
+    radar_auto_since = now;
+  }
+
+  uint32_t stable_ms = now - radar_auto_since;
+  if (now_present && !radar_auto_active && stable_ms >= radar_enter_ms) {
+    radar_auto_active = true;
+    log_info("[RADAR] present %lu ms, auto ON", (unsigned long)radar_enter_ms);
+    radar_auto_apply(true);
+  } else if (!now_present && radar_auto_active && stable_ms >= radar_leave_ms) {
+    radar_auto_active = false;
+    log_info("[RADAR] absent %lu ms, auto OFF", (unsigned long)radar_leave_ms);
+    radar_auto_apply(false);
+  }
 }
 
 /* USER CODE BEGIN Header_StartDefaultTask */
@@ -1945,13 +2878,23 @@ void StartDefaultTask(void *argument)
   HAL_UARTEx_ReceiveToIdle_DMA(&huart2, (uint8_t *)rxBuffer, sizeof(rxBuffer));
   __HAL_DMA_DISABLE_IT(huart2.hdmarx, DMA_IT_HT);
   emMCP_Init(&emMCP);
-  log_info("emMCP init done, MAX_TOOLS=%d", MCP_SERVER_TOOL_NUMBLE_MAX);
+  log_info("emMCP init done, MAX_TOOLS=%d, free heap=%u",
+           MCP_SERVER_TOOL_NUMBLE_MAX, (unsigned int)xPortGetFreeHeapSize());
+
+  /* 雷达：记录初始状态，之后只在变化时打印 */
+  axk_radar_init();
+  radar_last_present = axk_radar_is_present();
+  log_info("雷达初始: %s", radar_last_present ? "有人" : "无人");
 
   /* 注册工具：用栈变量复用避免静态内存重复占用 */
   emMCP_tool_t t;
 
   /* 初始化红外模块 */
   hxd039b2_init();
+
+  /* 初始化 Ai-WB2-01S 软串口（PB13 TX / PA0 RX） */
+  (void)axk_wb2_init();
+  axk_wb2_set_cmd_callback(wb2_mqtt_command);
 
   /* 空调控制：电源/温度/模式/风速 合并为一个工具 */
   memset(&t, 0, sizeof(t));
@@ -1975,7 +2918,7 @@ void StartDefaultTask(void *argument)
 
   memset(&t, 0, sizeof(t));
   t.name = "ledstrip";
-  t.description = "WS2812灯带控制工具，RGB颜色(r/g/b:0-255)、可选mode(on/off)、brightness(0-100)";
+  t.description = "WS2812灯带和时钟电源：mode=on/off/set/breath/gradient/rainbow/query控制灯带，mode=clock_on/clock_off/clock_query控制时钟继电器";
   t.inputSchema.properties[0].name = "r";
   t.inputSchema.properties[0].description = "红色分量 0-255";
   t.inputSchema.properties[0].type = MCP_SERVER_TOOL_TYPE_NUMBER;
@@ -1993,9 +2936,6 @@ void StartDefaultTask(void *argument)
   memset(&t, 0, sizeof(t));
   t.name = "temperature_humidity";
   t.description = "环境温湿度查询工具，返回当前温度(摄氏度)和湿度(百分比)";
-  t.inputSchema.properties[0].name = "query";
-  t.inputSchema.properties[0].description = "固定填all即可 (可选)";
-  t.inputSchema.properties[0].type = MCP_SERVER_TOOL_TYPE_STRING;
   t.setRequestHandler = temp_humidity_set_handler;
   t.checkRequestHandler = temp_humidity_check_handler;
   emMCP_AddToolToToolList(&t);
@@ -2017,24 +2957,23 @@ void StartDefaultTask(void *argument)
       mcp_tools_resend = false;
       send_mcp_tool_list();
     }
+
+    /* 红外：处理学习超时/Flash 保存 */
+    hxd039b2_poll();
+
+    /* 网络：更新上报数据、处理 AT 返回、跑 Wi-Fi/MQTT/NTP 状态机 */
+    {
+      uint8_t relay_state = 0;
+      (void)axk_relay_get(&relay_state);
+      axk_wb2_update_data((float)g_temp, (float)g_hum,
+                          radar_last_present, relay_state != 0);
+      axk_wb2_poll();
+      axk_wb2_tick();
+    }
+
     emMCP_TickHandle(100);
   }
   /* USER CODE END StartDefaultTask */
-}
-
-/* 轮询雷达；状态变化并稳定 3 次后，只在串口打印一行 */
-static void radar_poll(void)
-{
-  bool now_present = axk_radar_is_present();
-  if(now_present != radar_last_present){
-    if(++radar_debounce_cnt >= 3){
-      radar_last_present = now_present;
-      radar_debounce_cnt = 0;
-      log_info(">>> 雷达: %s", now_present ? "有人" : "无人");
-    }
-  }else{
-    radar_debounce_cnt = 0;
-  }
 }
 
 /* USER CODE BEGIN Header_sht3x_read_task */
@@ -2050,11 +2989,6 @@ void sht3x_read_task(void *argument)
   uint8_t res=axk_sht3x_init();
   if(res!=0){log_error("sht3x not driver");sht30_is_init=false;}
   else{sht30_is_init=true;log_info("sht3x init OK!");}
-
-  /* 雷达：记录初始状态，之后只在变化时打印 */
-  axk_radar_init();
-  radar_last_present = axk_radar_is_present();
-  log_info("雷达初始: %s", radar_last_present ? "有人" : "无人");
 
   double temperature=0.0,humidity=0.0;
   draw_page_full();
@@ -2172,7 +3106,9 @@ void ws2812_modeTask(void *argument)
   /* 上电默认熄灭，开灯由语音指令控制（默认暖黄色） */
   axk_ws2812_set_all_pixels_color(0, 0, 0, 0.0f);
   for(;;){
-    osDelay(pdMS_TO_TICKS(1000));
+    /* 呼吸/渐变/彩虹动画帧刷新，约 33 FPS；静态模式直接返回 */
+    led_anim_tick();
+    osDelay(pdMS_TO_TICKS(30));
   }
   /* USER CODE END ws2812_modeTask */
 }

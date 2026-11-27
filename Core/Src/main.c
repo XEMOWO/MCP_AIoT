@@ -19,7 +19,7 @@
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
 #include "cmsis_os.h"
-#include "dma.h"
+#include "dma.h"  
 #include "spi.h"
 #include "tim.h"
 #include "usart.h"
@@ -28,6 +28,7 @@
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include "emMCP.h"
+#include "axk_relay.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -118,6 +119,9 @@ int main(void)
     gpio_init.Pull = GPIO_PULLDOWN;
     HAL_GPIO_Init(GPIOA, &gpio_init);
   }
+
+  /* PB12: 时钟电源继电器，上电默认关断 */
+  axk_relay_init();
 
   emMCP_log_info("system start");
   /* USER CODE END 2 */

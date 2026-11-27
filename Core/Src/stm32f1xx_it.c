@@ -22,6 +22,7 @@
 #include "stm32f1xx_it.h"
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
+#include "axk_wb2.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -263,4 +264,32 @@ void USART3_IRQHandler(void)
 }
 
 /* USER CODE BEGIN 1 */
+
+/**
+  * @brief TIM2 中断：Ai-WB2 软串口接收采样
+  */
+void TIM2_IRQHandler(void)
+{
+  axk_wb2_tim2_isr();
+}
+
+/**
+  * @brief TIM3 中断：Ai-WB2 软串口发送位时钟
+  */
+void TIM3_IRQHandler(void)
+{
+  axk_wb2_tim3_isr();
+}
+
+/**
+  * @brief EXTI0 中断：Ai-WB2 软串口接收起始位
+  */
+void EXTI0_IRQHandler(void)
+{
+  if ((EXTI->PR & EXTI_PR_PR0) != 0U) {
+    EXTI->PR = EXTI_PR_PR0;
+    axk_wb2_exti0_isr();
+  }
+}
+
 /* USER CODE END 1 */
