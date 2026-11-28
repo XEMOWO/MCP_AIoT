@@ -34,7 +34,7 @@
 /** @brief AT 行缓冲大小 */
 #define AXK_WB2_LINE_SIZE 192U
 /** @brief AT 命令缓冲大小 */
-#define AXK_WB2_CMD_SIZE 208U
+#define AXK_WB2_CMD_SIZE 224U
 /** @brief JSON 缓冲大小 */
 #define AXK_WB2_JSON_SIZE 128U
 
@@ -610,17 +610,21 @@ int32_t axk_wb2_publish_now(void)
  *                  - AXK_OK: 已发送
  *                  - AXK_ERROR: MQTT 未连接或参数非法
  */
-int32_t axk_wb2_publish_text(const char *text)
+int32_t axk_wb2_publish_text_to(const char *topic, const char *text)
 {
-    if (text == NULL || !s_axk_wb2_status.MQTT_CONNECTED) {
+    if (topic == NULL || text == NULL || !s_axk_wb2_status.MQTT_CONNECTED) {
         return AXK_ERROR;
     }
 
     snprintf(s_axk_wb2_cmd_buf, sizeof(s_axk_wb2_cmd_buf),
-             "AT+MQTTPUB=%s,0,0,\"%s\"",
-             AXK_WB2_MQTT_TOPIC, text);
-    log_info("[WB2] publish text: %s", text);
+             "AT+MQTTPUB=%s,0,0,\"%s\"", topic, text);
+    log_info("[WB2] publish %s: %s", topic, text);
     return s_axk_wb2_send_cmd(s_axk_wb2_cmd_buf);
+}
+
+int32_t axk_wb2_publish_text(const char *text)
+{
+    return axk_wb2_publish_text_to(AXK_WB2_MQTT_TOPIC, text);
 }
 
 /**

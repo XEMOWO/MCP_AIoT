@@ -68,6 +68,13 @@
 #define configTOTAL_HEAP_SIZE                    ((size_t)8704)
 #define configUSE_MALLOC_FAILED_HOOK             1
 #define configCHECK_FOR_STACK_OVERFLOW           2
+/* 运行时间统计：用 DWT CYCCNT 做 CPU 占用率时基 */
+#define configGENERATE_RUN_TIME_STATS            1
+#define INCLUDE_xTaskGetIdleTaskHandle            1
+void diag_configure_runtime_timer(void);
+unsigned long diag_get_runtime_counter(void);
+#define portCONFIGURE_TIMER_FOR_RUN_TIME_STATS() diag_configure_runtime_timer()
+#define portGET_RUN_TIME_COUNTER_VALUE()         diag_get_runtime_counter()
 #define configMAX_TASK_NAME_LEN                  ( 16 )
 #define configUSE_TRACE_FACILITY                 1
 #define configUSE_16_BIT_TICKS                   0

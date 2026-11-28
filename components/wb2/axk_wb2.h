@@ -38,6 +38,8 @@
 #define AXK_WB2_MQTT_PORT 1883
 /** @brief MQTT 上报主题 */
 #define AXK_WB2_MQTT_TOPIC "home/xemowo/test20/status"
+/** @brief 系统诊断主题 */
+#define AXK_WB2_MQTT_SYS_TOPIC "home/xemowo/test20/sys"
 /** @brief MQTT 下行命令订阅主题 */
 #define AXK_WB2_MQTT_CMD_TOPIC "home/xemowo/test20/cmd"
 /** @brief MQTT 客户端 ID */
@@ -157,6 +159,15 @@ int32_t axk_wb2_publish_now(void);
  *                  - AXK_ERROR: MQTT 未连接或参数非法
  */
 int32_t axk_wb2_publish_text(const char *text);
+
+/**
+ * @brief 向指定主题发布一段文本
+ *
+ * @param[in] topic 主题，不能包含双引号
+ * @param[in] text  文本内容，不能包含双引号
+ * @return int32_t 操作状态
+ */
+int32_t axk_wb2_publish_text_to(const char *topic, const char *text);
 
 /**
  * @brief TIM2 中断服务（软串口接收采样）

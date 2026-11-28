@@ -168,7 +168,10 @@ static uint32_t diag_last_log_tick  = 0;
 static uint32_t diag_last_tools_tick = 0;
 static volatile uint32_t diag_heartbeat = 0;     /* defaultTask 心跳 */
 static volatile uint32_t diag_heartbeat_sht = 0; /* sht3x/OLED 任务心跳 */
-static char     diag_resp[160];
+static uint32_t diag_last_idle = 0;  /* 上次 CPU 统计的空闲计数 */
+static uint32_t diag_last_rt   = 0;  /* 上次 CPU 统计的总计数 */
+static uint8_t  diag_last_cpu  = 0;  /* 最近一次有效 CPU 占用率 */
+static char     diag_resp[192];
 #if CAT_ANIMATION_ENABLED
 static char    mcp_fs_text[512] = "";
 static volatile uint8_t mcp_fs_active = 0;
@@ -804,6 +807,17 @@ static void diag_read_reset_cause(void)
   __HAL_RCC_CLEAR_RESET_FLAGS();
 }
 
+/* FreeRTOS 运行时间统计时基：直接用 1ms 的 HAL_GetTick()。
+ * 1ms 分辨率对 CPU 占用率足够，且 32 位计数 49 天才回绕，避免 DWT 59 秒回绕。 */
+void diag_configure_runtime_timer(void)
+{
+}
+
+unsigned long diag_get_runtime_counter(void)
+{
+  return (unsigned long)HAL_GetTick();
+}
+
 static void iwdg_init(void)
 {
   /* LSI ~40kHz / 64 = 625Hz，RLR=6250 约 10 秒。
@@ -826,15 +840,35 @@ static void diag_format(char *buf, size_t len)
   UBaseType_t sw = ws2812_modeHandle ? uxTaskGetStackHighWaterMark((TaskHandle_t)ws2812_modeHandle) : 0;
   uint32_t al = diag_ai_last_tick  ? (now - diag_ai_last_tick) / 1000U  : 0xFFFFFFFFU;
   uint32_t ml = diag_mcp_last_tick ? (now - diag_mcp_last_tick) / 1000U : 0xFFFFFFFFU;
+  uint32_t idle = ulTaskGetIdleRunTimeCounter();
+  uint32_t total = (uint32_t)diag_get_runtime_counter();
+  uint32_t di = idle - diag_last_idle;
+  uint32_t dt = total - diag_last_rt;
+  uint8_t cpu = 0;
+
+  /* 采样窗口太短（连续查询时）就沿用上次结果，避免 CPU 占用率乱跳 */
+  if (diag_last_rt != 0U && dt > 200U && di <= dt) {
+    cpu = (uint8_t)(100U - (uint32_t)((di * 100U) / dt));
+    diag_last_cpu = cpu;
+  } else {
+    cpu = diag_last_cpu;
+  }
+  diag_last_idle = idle;
+  diag_last_rt = total;
 
   snprintf(buf, len,
-    "up=%lu;rst=%02X;hf=%u;hm=%u;sd=%u;ss=%u;sw=%u;ue=%lu;as=%lu;al=%lu;ml=%lu",
-    (unsigned long)(now / 1000U), (unsigned)diag_reset_cause,
+    "up=%lu;rst=%02X;cpu=%u;clk=%lu;tasks=%u;hf=%u;hm=%u;sd=%u;ss=%u;sw=%u;"
+    "ue=%lu;as=%lu;al=%lu;ml=%lu;uid=%08lX%08lX%08lX",
+    (unsigned long)(now / 1000U), (unsigned)diag_reset_cause, (unsigned)cpu,
+    (unsigned long)(SystemCoreClock / 1000000U),
+    (unsigned)uxTaskGetNumberOfTasks(),
     (unsigned)xPortGetFreeHeapSize(),
     (unsigned)xPortGetMinimumEverFreeHeapSize(),
     (unsigned)(sd * 4U), (unsigned)(ss * 4U), (unsigned)(sw * 4U),
     (unsigned long)diag_uart2_err, (unsigned long)diag_ai_start,
-    (unsigned long)al, (unsigned long)ml);
+    (unsigned long)al, (unsigned long)ml,
+    (unsigned long)HAL_GetUIDw0(), (unsigned long)HAL_GetUIDw1(),
+    (unsigned long)HAL_GetUIDw2());
 }
 
 static void wb2_mqtt_command(const char *payload) {
@@ -3070,16 +3104,22 @@ void StartDefaultTask(void *argument)
       send_mcp_tool_list();
     }
 
-    /* 系统诊断：每 10 秒打印；每 60 秒重发一次工具列表（防模组丢工具） */
+    /* 系统诊断：每 10 秒打印；每 60 秒发布到 sys 主题并重发工具列表 */
     {
       uint32_t now_diag = HAL_GetTick();
-      if ((uint32_t)(now_diag - diag_last_log_tick) >= 10000U) {
-        diag_last_log_tick = now_diag;
+      bool log_due = ((uint32_t)(now_diag - diag_last_log_tick) >= 10000U);
+      bool sys_due = ((uint32_t)(now_diag - diag_last_tools_tick) >= 60000U);
+
+      if (log_due || sys_due) {
         diag_format(diag_resp, sizeof(diag_resp));
+      }
+      if (log_due) {
+        diag_last_log_tick = now_diag;
         log_info("[SYS] %s", diag_resp);
       }
-      if ((uint32_t)(now_diag - diag_last_tools_tick) >= 60000U) {
+      if (sys_due) {
         diag_last_tools_tick = now_diag;
+        (void)axk_wb2_publish_text_to(AXK_WB2_MQTT_SYS_TOPIC, diag_resp);
         send_mcp_tool_list();
       }
     }
