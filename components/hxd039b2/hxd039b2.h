@@ -67,10 +67,6 @@ int hxd039b2_learn_slot(uint8_t index);                /* 学习到第 index 槽
 int hxd039b2_active_group(void);                       /* 当前使用的码组，0 开始；-1=没有 */
 int hxd039b2_send_group(uint8_t index, uint8_t cmd);   /* 用第 index 组发命令 */
 int hxd039b2_send_all(uint8_t cmd);                    /* 所有已学组依次发命令 */
-void hxd039b2_select_index(uint16_t index);            /* 直接选用码库索引（不占用学习槽位） */
-void hxd039b2_clear_direct(void);                      /* 退出码库直选，恢复当前学习组 */
-bool hxd039b2_direct_active(void);                     /* 是否处于码库直选状态 */
-int hxd039b2_direct_index(void);                       /* 当前直选索引；未直选返回 -1 */
 void hxd039b2_clear_all(void);                         /* 清空全部已学码组并恢复默认 */
 void hxd039b2_poll(void);                              /* 周期调用：处理掉电保存/学习超时 */
 

@@ -81,6 +81,14 @@ void axk_wb2_poll(void);
 void axk_wb2_set_cmd_callback(void (*cb)(const char *payload));
 
 /**
+ * @brief 查询 WB2 软串口当前是否正在接收（TIM2 被占用）
+ *
+ * @return true  正在接收，M702 等其它软串口接收需让行
+ * @return false 空闲
+ */
+bool axk_wb2_rx_is_active(void);
+
+/**
  * @brief AT 状态机（Wi-Fi 配网 / NTP / MQTT），需在主循环中周期调用
  *
  * @return 无
@@ -97,6 +105,20 @@ void axk_wb2_tick(void);
  * @return 无
  */
 void axk_wb2_update_data(float temp, float hum, bool presence, bool relay);
+
+/**
+ * @brief 更新 M702 空气质量数据（随状态主题一起上报）
+ *
+ * @param[in] eco2  二氧化碳 ppm
+ * @param[in] ch2o  甲醛 ug/m3
+ * @param[in] tvoc  挥发物 ug/m3
+ * @param[in] pm25  PM2.5 ug/m3
+ * @param[in] pm10  PM10 ug/m3
+ * @param[in] valid 是否已有有效数据
+ * @return 无
+ */
+void axk_wb2_update_air(uint16_t eco2, uint16_t ch2o, uint16_t tvoc,
+                        uint16_t pm25, uint16_t pm10, bool valid);
 
 /**
  * @brief 读取当前网络状态

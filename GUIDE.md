@@ -59,7 +59,7 @@
 | **调温度** | 语音 "调到 26 度" | 红外发射 26°C 温度码 |
 | **切换模式** | 语音 "制冷模式" | 红外发射模式码（自动/制冷/除湿/送风/制热） |
 | **控制灯带** | 语音 "灯带调成蓝色，亮度 50%" | WS2812 全灯变色 |
-| **查询温湿度** | 语音 "现在温度多少" | 返回 SHT30 温度/湿度数值 |
+| **查询空气/温湿度** | 语音 "现在温度多少" / "空气质量怎么样" | 返回 M702 七合一数据（含温湿度）；SHT30 继续用于 OLED 本地显示 |
 
 ### 💡 灯带行为
 
@@ -70,7 +70,13 @@
 | **指定颜色/亮度** | 按指定值显示 |
 
 > 雷达人体存在检测已启用（OT1→PA8，变化时打印日志）；人走关灯等联动逻辑可在此基础上接入。
-> Wi-Fi（Ai-WB2-01S）连上后每 5 秒向 MQTT 上报一次 `temp/hum/presence/relay`，可用 `home/xemowo/test20/cmd` 远程控制。
+> Wi-Fi（Ai-WB2-01S）连上后每 5 秒向 MQTT 状态主题上报一次：
+> `SHT30_temp/SHT30_hum`、`presence/relay`、`eco2/ch2o/tvoc/pm25/pm10`（M702）。
+> 向 `home/xemowo/test20/cmd` 发送 `air=query`（或 `air`）可主动查询 M702 的七项数据，
+> 回复同样发到状态主题，格式：`eco2=...;ch2o=...;tvoc=...;pm25=...;pm10=...;M702_temp=...;M702_hum=...`
+> MQTT 全部使用英文键名；只有语音模组的返回使用中文词。
+> 场景也可以用一条 MQTT 指令触发：`scene=read/home/sleep/away`。
+> 注意：`SHT30_*` 是板载 SHT30，`M702_*` 是七合一模组自身的温湿度。
 
 ### 🖥 OLED 屏幕显示
 
@@ -114,7 +120,7 @@
 | 主控板 | STM32F103CBTx 开发板 | ~30 元 | 项目的大脑 |
 | AI 模组 | Ai-Thinker AiPi-PalChatV1 | ~80 元 | 语音识别 + MCP 通信 |
 | OLED 屏 | SSD1306 128×64 (SPI 接口) | ~8 元 | 显示信息 |
-| 温湿度 | SHT30 模块 | ~5 元 | 测温度湿度 |
+| 温湿度 | SHT30 模块 | ~5 元 | OLED/MQTT 本地温湿度 |
 | 红外模块 | HXD039B2-MML | ~15 元 | 学习/发射红外码 |
 | WS2812 | WS2812B 灯带 (1米 60灯) | ~10 元 | RGB 灯效 |
 | 调试器 | ST-Link V2 | ~15 元 | 烧录程序 |
@@ -128,6 +134,7 @@
 | 硬件 | 型号 | 大概多少钱 | 干嘛用 |
 |------|------|-----------|--------|
 | 雷达 | Rd-03L_V2 毫米波 | ~15 元 | 人体存在检测 |
+| 空气质量 | M702 七合一 | 以实际购买为准 | 二氧化碳/甲醛/挥发物/PM2.5/PM10/温湿度 |
 | Wi-Fi 模组 | Ai-WB2-01S | ~12 元 | MQTT 远程控制 + NTP 校时 |
 | 中文字库 | GT20L16S | ~8 元 | 显示中文不用自己造字库 |
 
@@ -314,6 +321,7 @@ openocd -f openocd.cfg -c "program build/Debug/XEMOWO_TEST20.bin 0x08000000 veri
 | PB7 (SCL) | SHT3x | I²C 时钟 |
 | PA11 | WS2812 DIN | 灯带数据 |
 | PA8 | Rd-03L OT1 | 雷达人体存在检测 |
+| PB14 | M702 TXD | 软串口 RX (9600) |
 | PA0 | Ai-WB2-01S TX | 软串口 RX (115200) |
 | PB13 | Ai-WB2-01S RX | 软串口 TX (115200) |
 | PB5 / PB12 | 继电器 | 时钟电源开关 |
@@ -375,22 +383,33 @@ mcp-responsive {"role":"MCU","msgType":"status","data":true}
 
 ## 8. MCP 工具详解
 
-项目向 AI 注册了 3 个"工具"，AI 可以通过发送 JSON 来调用它们。
+项目向 AI 注册了 4 个"工具"，AI 可以通过发送 JSON 来调用它们。
 
 | 工具名 | 参数 | 实际动作 |
 |--------|------|----------|
 | `ac` | `power`: on/off；`temperature`: 16-31；`mode`: auto/cool/dry/fan/heat；`fan`: auto/low/mid/high（均可选） | 红外发射空调开关机/温度/模式/风速码 |
 | `ledstrip` | `mode`, `r`, `g`, `b`, `brightness` | WS2812 灯带开关/调色/亮度（开灯默认暖黄，关灯全灭） |
-| `temperature_humidity` | 无参数 | 返回 SHT30 当前温度与湿度 |
+| `air_quality` | 无参数 | 返回 M702 的 二氧化碳/甲醛/挥发物/PM2.5/PM10/温度/湿度 |
+| `scene` | `mode`: read/home/sleep/away | 一键场景：阅读/回家/睡眠/离开 |
+
+**场景动作**：
+
+| 场景 | 灯带 | 空调 | 时钟供电 |
+|------|------|------|----------|
+| `read` 阅读（学习） | 白光 (255,255,255) 90% | 开机制冷 25°C 自动风 | 开 |
+| `home` 回家 | 暖白 (255,180,50) 50% | 开机制冷 26°C 低风 | 开 |
+| `sleep` 睡眠 | 关 | 保持开机制冷 26°C 低风 | 关 |
+| `away` 离开 | 关 | 关机 | 关 |
 
 **AI 调用示例**：
 ```json
 {"role":"AI board","msgType":"mcp_set","tools":"ac","data":{"power":"on","temperature":26,"mode":"cool"}}
 {"role":"AI board","msgType":"mcp_set","tools":"ledstrip","data":{"mode":"set","r":255,"g":180,"b":50,"brightness":50}}
-{"role":"AI board","msgType":"mcp_set","tools":"temperature_humidity","data":{}}
+{"role":"AI board","msgType":"mcp_set","tools":"air_quality","data":{}}
+{"role":"AI board","msgType":"mcp_set","tools":"scene","data":{"mode":"read"}}
 ```
 
-**实际动作**：红外发射开机 + 26°C + 制冷；WS2812 灯带全部变暖黄色、50% 亮度；返回 `temperature=25.6C,humidity=48.2%`
+**实际动作**：红外发射开机 + 26°C + 制冷；WS2812 灯带全部变暖黄色、50% 亮度；返回 `二氧化碳=650,甲醛=12,挥发物=88,PM2.5=9,PM10=15,温度=25.6,湿度=48.2`
 
 ---
 
@@ -439,7 +458,7 @@ A:
 
 ### Q: 怎么添加自己的 MCP 工具？
 
-A: 在 `freertos.c` 的 `StartDefaultTask` 函数里，参考已有的 3 个工具添加新的。注意同时修改 `components/emMCP_config.h` 里的 `MCP_SERVER_TOOL_NUMBLE_MAX`。步骤：
+A: 在 `freertos.c` 的 `StartDefaultTask` 函数里，参考已有的 4 个工具添加新的。注意同时修改 `components/emMCP_config.h` 里的 `MCP_SERVER_TOOL_NUMBLE_MAX`。步骤：
 
 ```c
 // 1. 定义工具 + 处理函数
@@ -471,12 +490,12 @@ A: 在 `emMCP_config.h` 里没有直接的波特率配置，因为默认 115200 
 ### 🟢 入门级（不需要改代码）
 
 - 把猫咪动画打开（改一个宏定义）
-- 用串口助手手动发 JSON 测试 3 个工具
+- 用串口助手手动发 JSON 测试 4 个工具
 - 改 OLED 第 1 页显示的文案
 
 ### 🟡 进阶级（需要写一点代码）
 
-- 加第 4 个 MCP 工具（比如控制风扇、窗帘）
+- 加第 5 个 MCP 工具（比如控制风扇、窗帘）
 - 恢复雷达联动（驱动仍在 `components/radar/`，重新接入任务即可）
 - 扩展 MQTT 指令（比如接入 Home Assistant）
 - 加一个新的 OLED 页面（比如显示系统运行时间）

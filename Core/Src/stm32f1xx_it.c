@@ -23,6 +23,7 @@
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include "axk_wb2.h"
+#include "axk_m702.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -289,6 +290,16 @@ void EXTI0_IRQHandler(void)
   if ((EXTI->PR & EXTI_PR_PR0) != 0U) {
     EXTI->PR = EXTI_PR_PR0;
     axk_wb2_exti0_isr();
+  }
+}
+
+/**
+  * @brief EXTI15_10 中断：M702 软串口接收起始位（PB14 → EXTI14）
+  */
+void EXTI15_10_IRQHandler(void)
+{
+  if ((EXTI->PR & EXTI_PR_PR14) != 0U) {
+    axk_m702_exti_isr();
   }
 }
 

@@ -10,6 +10,7 @@
 
 #include "axk_wb2.h"
 
+#include "axk_m702.h"
 #include "FreeRTOS.h"
 #include "task.h"
 #include "stm32f1xx_hal.h"
@@ -33,9 +34,9 @@
 /** @brief AT 行缓冲大小 */
 #define AXK_WB2_LINE_SIZE 192U
 /** @brief AT 命令缓冲大小 */
-#define AXK_WB2_CMD_SIZE 176U
+#define AXK_WB2_CMD_SIZE 208U
 /** @brief JSON 缓冲大小 */
-#define AXK_WB2_JSON_SIZE 96U
+#define AXK_WB2_JSON_SIZE 128U
 
 /* ============================ 内部状态 ============================ */
 
@@ -72,6 +73,12 @@ static struct {
     float hum;
     bool presence;
     bool relay;
+    uint16_t eco2;
+    uint16_t ch2o;
+    uint16_t tvoc;
+    uint16_t pm25;
+    uint16_t pm10;
+    bool air_valid;
 } s_axk_wb2_data = {0};
 
 /** @brief AT 状态机 */
@@ -557,6 +564,7 @@ int32_t axk_wb2_publish_now(void)
     int h10 = 0;
     int t_neg = 0;
     int h_neg = 0;
+    int n = 0;
 
     if (!s_axk_wb2_status.MQTT_CONNECTED) {
         return AXK_ERROR;
@@ -569,12 +577,23 @@ int32_t axk_wb2_publish_now(void)
 
     /* 2328 的 MQTT 发布格式是 AT+MQTTPUB=<topic>,<qos>,<retain>,<payload>，
      * payload 里用分号分隔，避免 JSON 逗号被 AT 解析拆开 */
-    snprintf(s_axk_wb2_json_buf, sizeof(s_axk_wb2_json_buf),
-             "temp=%s%d.%d;hum=%s%d.%d;presence=%d;relay=%d",
+    n = snprintf(s_axk_wb2_json_buf, sizeof(s_axk_wb2_json_buf),
+             "SHT30_temp=%s%d.%d;SHT30_hum=%s%d.%d;presence=%d;relay=%d",
              t_neg ? "-" : "", t10 / 10, t10 % 10,
              h_neg ? "-" : "", h10 / 10, h10 % 10,
              s_axk_wb2_data.presence ? 1 : 0,
              s_axk_wb2_data.relay ? 1 : 0);
+
+    /* 追加 M702 七合一空气质量（MQTT 统一用英文键名） */
+    if (s_axk_wb2_data.air_valid && n > 0 && (size_t)n < sizeof(s_axk_wb2_json_buf)) {
+        snprintf(s_axk_wb2_json_buf + n, sizeof(s_axk_wb2_json_buf) - (size_t)n,
+                 ";eco2=%u;ch2o=%u;tvoc=%u;pm25=%u;pm10=%u",
+                 (unsigned)s_axk_wb2_data.eco2,
+                 (unsigned)s_axk_wb2_data.ch2o,
+                 (unsigned)s_axk_wb2_data.tvoc,
+                 (unsigned)s_axk_wb2_data.pm25,
+                 (unsigned)s_axk_wb2_data.pm10);
+    }
 
     snprintf(s_axk_wb2_cmd_buf, sizeof(s_axk_wb2_cmd_buf),
              "AT+MQTTPUB=%s,0,0,\"%s\"",
@@ -868,6 +887,28 @@ void axk_wb2_update_data(float temp, float hum, bool presence, bool relay)
 }
 
 /**
+ * @brief 更新 M702 空气质量数据
+ *
+ * @param[in] eco2  二氧化碳 ppm
+ * @param[in] ch2o  甲醛 ug/m3
+ * @param[in] tvoc  挥发物 ug/m3
+ * @param[in] pm25  PM2.5 ug/m3
+ * @param[in] pm10  PM10 ug/m3
+ * @param[in] valid 是否已有有效数据
+ * @return 无
+ */
+void axk_wb2_update_air(uint16_t eco2, uint16_t ch2o, uint16_t tvoc,
+                        uint16_t pm25, uint16_t pm10, bool valid)
+{
+    s_axk_wb2_data.eco2 = eco2;
+    s_axk_wb2_data.ch2o = ch2o;
+    s_axk_wb2_data.tvoc = tvoc;
+    s_axk_wb2_data.pm25 = pm25;
+    s_axk_wb2_data.pm10 = pm10;
+    s_axk_wb2_data.air_valid = valid;
+}
+
+/**
  * @brief 读取网络状态
  *
  * @param[out] *status 输出状态；指针不能为空
@@ -886,6 +927,16 @@ int32_t axk_wb2_get_status(axk_wb2_status_t *status)
 }
 
 /* ============================ 中断服务 ============================ */
+
+/**
+ * @brief 查询软串口是否正在接收
+ *
+ * @return true=正在接收
+ */
+bool axk_wb2_rx_is_active(void)
+{
+    return (s_axk_wb2_rx_active != 0U);
+}
 
 /**
  * @brief TIM3 中断：发送一个位
@@ -937,6 +988,9 @@ void axk_wb2_exti0_isr(void)
         return;
     }
 
+    /* WB2 优先使用 TIM2：中止可能正在进行的 M702 软串口接收 */
+    axk_m702_abort();
+
     s_axk_wb2_rx_active = 1;
     s_axk_wb2_rx_bit = 0;
     s_axk_wb2_rx_byte = 0;
@@ -963,7 +1017,10 @@ void axk_wb2_tim2_isr(void)
     TIM2->SR = ~TIM_SR_UIF;
 
     if (s_axk_wb2_rx_active == 0U) {
-        TIM2->CR1 &= ~TIM_CR1_CEN;
+        /* TIM2 空闲时由 M702 的 9600 软串口复用；无人使用时停表 */
+        if (!axk_m702_tim2_isr()) {
+            TIM2->CR1 &= ~TIM_CR1_CEN;
+        }
         return;
     }
 

@@ -21,9 +21,9 @@
 #include "axk_radar.h"
 #include "axk_relay.h"
 #include "axk_wb2.h"
+#include "axk_m702.h"
 #include "emMCP.h"
 #include "hxd039b2.h"
-#include "hxd_ac_lib.h"
 #include <stdlib.h>
 #include <string.h>
 #include "uartPort.h"
@@ -280,38 +280,69 @@ static void ac_check_handler(void *arg) {
   emMCP_ResponseValue(emMCP_CTRL_OK);
 }
 
-/* ---- 温湿度查询 MCP 工具回调 ---- */
+/* ---- 空气质量查询 MCP 工具回调（M702 七合一，含温湿度） ---- */
 /* 响应缓冲放到静态区，避免 MCP 回调在任务栈上叠大数组 */
-static char s_axk_env_resp[64];
+static char s_axk_air_resp[112];
 static char s_axk_clock_resp[64];
 
-static void temp_humidity_response(void) {
-  char *buf = s_axk_env_resp;
+/* 语音模组用中文键值串，sep 用 ',' */
+static void air_quality_format_cn(const axk_m702_data_t *d, char *buf,
+                                  size_t len, char sep) {
+  int t10 = (int)d->temp_x10;
+  int t_abs = (t10 < 0) ? -t10 : t10;
 
-  if (!sht30_is_init) {
-    emMCP_ResponseValue("{\"error\":\"sht3x not initialized\"}");
+  snprintf(buf, len,
+    "二氧化碳=%u%c甲醛=%u%c挥发物=%u%cPM2.5=%u%cPM10=%u%c"
+    "温度=%s%d.%d%c湿度=%u.%u",
+    (unsigned)d->eco2, sep,
+    (unsigned)d->ch2o, sep,
+    (unsigned)d->tvoc, sep,
+    (unsigned)d->pm25, sep,
+    (unsigned)d->pm10, sep,
+    (t10 < 0) ? "-" : "", t_abs / 10, t_abs % 10, sep,
+    (unsigned)(d->hum_x10 / 10U), (unsigned)(d->hum_x10 % 10U));
+}
+
+/* MQTT 用英文键值串，sep 用 ';'（避免 AT 按逗号拆参数） */
+static void air_quality_format_en(const axk_m702_data_t *d, char *buf,
+                                  size_t len, char sep) {
+  int t10 = (int)d->temp_x10;
+  int t_abs = (t10 < 0) ? -t10 : t10;
+
+  snprintf(buf, len,
+    "eco2=%u%cch2o=%u%ctvoc=%u%cpm25=%u%cpm10=%u%c"
+    "M702_temp=%s%d.%d%cM702_hum=%u.%u",
+    (unsigned)d->eco2, sep,
+    (unsigned)d->ch2o, sep,
+    (unsigned)d->tvoc, sep,
+    (unsigned)d->pm25, sep,
+    (unsigned)d->pm10, sep,
+    (t10 < 0) ? "-" : "", t_abs / 10, t_abs % 10, sep,
+    (unsigned)(d->hum_x10 / 10U), (unsigned)(d->hum_x10 % 10U));
+}
+
+static void air_quality_response(void) {
+  axk_m702_data_t d;
+
+  if (!axk_m702_get(&d)) {
+    /* 上电初期 / 预热中，或还没接模组 */
+    emMCP_ResponseValue("空气质量数据未就绪");
     return;
   }
 
-  /* newlib-nano 未启用浮点 printf，用整数拼出一位小数 */
-  int t_neg = (g_temp < 0.0);
-  int t10 = (int)((t_neg ? -g_temp : g_temp) * 10.0 + 0.5);
-  int h10 = (int)(g_hum * 10.0 + 0.5);
-  snprintf(buf, sizeof(s_axk_env_resp),
-    "temperature=%s%d.%dC,humidity=%d.%d%%",
-    t_neg ? "-" : "", t10 / 10, t10 % 10, h10 / 10, h10 % 10);
+  air_quality_format_cn(&d, s_axk_air_resp, sizeof(s_axk_air_resp), ',');
+  log_info("[Air] -> %s", s_axk_air_resp);
+  emMCP_ResponseValue(s_axk_air_resp);
+}
+static void air_quality_set_handler(void *arg) {
+  (void)arg;
+  air_quality_response();
+}
+static void air_quality_check_handler(void *arg) {
+  (void)arg;
+  air_quality_response();
+}
 
-  log_info("[TempHum] -> %s", buf);
-  emMCP_ResponseValue(buf);
-}
-static void temp_humidity_set_handler(void *arg) {
-  (void)arg;
-  temp_humidity_response();
-}
-static void temp_humidity_check_handler(void *arg) {
-  (void)arg;
-  temp_humidity_response();
-}
 
 /* ---- 时钟电源（继电器）MCP 工具回调 ---- */
 /* 返回纯文本，emMCP 会把它包成 status.data 字符串 */
@@ -360,6 +391,117 @@ static uint32_t            led_anim_start = 0;
 static void led_anim_stop(void) {
   led_anim_mode = LED_ANIM_NONE;
 }
+
+/* ---- 一键场景：阅读 / 回家 / 睡眠 / 离开 ---- */
+/* 场景动作来自《四种场景控制指令》：
+ *   阅读：灯带白光 90%，空调开制冷 25°C 自动风，时钟供电开
+ *   回家：灯带暖白 50%，空调开制冷 26°C 低风，时钟供电开
+ *   睡眠：灯带关，空调保持制冷 26°C 低风，时钟供电关
+ *   离开：灯带关，空调关机，时钟供电关
+ * 空调只用已学习的码组发送（没有学习码时只会发默认码，空调可能无反应）。 */
+static int scene_apply(const char *mode) {
+  if (mode == NULL) {
+    return -1;
+  }
+
+  if (strcmp(mode, "read") == 0 || strcmp(mode, "study") == 0 ||
+      strcmp(mode, "阅读") == 0 || strcmp(mode, "学习") == 0) {
+    led_anim_stop();
+    led_r = 255;
+    led_g = 255;
+    led_b = 255;
+    led_brightness = 90;
+    led_on = true;
+    snprintf(led_mode, sizeof(led_mode), "read");
+    axk_ws2812_set_all_pixels_color(led_r, led_g, led_b,
+                                    led_brightness / 100.0f);
+
+    hxd039b2_ac_power(HXD_AC_POWER_ON);
+    hxd039b2_ac_mode(HXD_AC_MODE_COOL);
+    hxd039b2_ac_temperature(25);
+    hxd039b2_ac_fan(HXD_AC_FAN_AUTO);
+    axk_relay_set(1);
+    return 0;
+  }
+
+  if (strcmp(mode, "home") == 0 || strcmp(mode, "rest") == 0 ||
+      strcmp(mode, "回家") == 0 || strcmp(mode, "休息") == 0) {
+    led_anim_stop();
+    led_r = LED_WARM_R;
+    led_g = LED_WARM_G;
+    led_b = LED_WARM_B;
+    led_brightness = 50;
+    led_on = true;
+    snprintf(led_mode, sizeof(led_mode), "home");
+    axk_ws2812_set_all_pixels_color(led_r, led_g, led_b,
+                                    led_brightness / 100.0f);
+
+    hxd039b2_ac_power(HXD_AC_POWER_ON);
+    hxd039b2_ac_mode(HXD_AC_MODE_COOL);
+    hxd039b2_ac_temperature(26);
+    hxd039b2_ac_fan(HXD_AC_FAN_LOW);
+    axk_relay_set(1);
+    return 0;
+  }
+
+  if (strcmp(mode, "sleep") == 0 || strcmp(mode, "night") == 0 ||
+      strcmp(mode, "睡眠") == 0) {
+    led_anim_stop();
+    led_on = false;
+    snprintf(led_mode, sizeof(led_mode), "sleep");
+    axk_ws2812_set_all_pixels_color(0, 0, 0, 0.0f);
+
+    hxd039b2_ac_power(HXD_AC_POWER_ON);
+    hxd039b2_ac_mode(HXD_AC_MODE_COOL);
+    hxd039b2_ac_temperature(26);
+    hxd039b2_ac_fan(HXD_AC_FAN_LOW);
+    axk_relay_set(0);
+    return 0;
+  }
+
+  if (strcmp(mode, "away") == 0 || strcmp(mode, "leave") == 0 ||
+      strcmp(mode, "离开") == 0 || strcmp(mode, "出门") == 0) {
+    led_anim_stop();
+    led_on = false;
+    snprintf(led_mode, sizeof(led_mode), "away");
+    axk_ws2812_set_all_pixels_color(0, 0, 0, 0.0f);
+
+    hxd039b2_ac_power(HXD_AC_POWER_OFF);
+    axk_relay_set(0);
+    return 0;
+  }
+
+  return -1;
+}
+
+static void scene_set_handler(void *arg) {
+  cJSON *root = (cJSON *)arg;
+  cJSON *mode_item = cJSON_GetObjectItem(root, "mode");
+
+  if (mode_item == NULL || !cJSON_IsString(mode_item) ||
+      mode_item->valuestring[0] == '\0') {
+    emMCP_ResponseValue("缺少场景 mode 参数");
+    return;
+  }
+
+  if (hxd039b2_group_count() == 0) {
+    log_warn("[SCENE] no learned AC group; AC command may not work");
+  }
+
+  if (scene_apply(mode_item->valuestring) != 0) {
+    emMCP_ResponseValue("未知场景");
+    return;
+  }
+
+  log_info("[SCENE] %s applied", mode_item->valuestring);
+  emMCP_ResponseValue("场景已执行");
+}
+
+static void scene_check_handler(void *arg) {
+  (void)arg;
+  emMCP_ResponseValue(emMCP_CTRL_OK);
+}
+
 
 /**
  * @brief 启动 LED 动画预设
@@ -629,14 +771,6 @@ static bool ir_group_exists(int idx) {
   return (idx >= 0) && (hxd039b2_group_get((uint8_t)idx, &high, &low) == 0);
 }
 
-/* 判断 MQTT 指令里是否显式带了 group= */
-static bool mqtt_has_group(const char *payload) {
-  return strstr(payload, "group=") != NULL;
-}
-
-/* 码库分页大小 */
-#define IR_LIB_BRANDS_PER_PAGE 8
-#define IR_LIB_CODES_PER_PAGE  8
 /* 主题：home/xemowo/test20/cmd
  * 支持：
  *   led=on / led=off
@@ -649,6 +783,16 @@ static void wb2_mqtt_command(const char *payload) {
   }
 
   log_info("[MQTT CMD] %s", payload);
+
+  /* 一键场景：scene=read/home/sleep/away */
+  if (strncmp(payload, "scene=", 6) == 0) {
+    char rsp[48];
+    const char *m = payload + 6;
+    int ret = scene_apply(m);
+    snprintf(rsp, sizeof(rsp), "scene=%s;result=%s", m, ret == 0 ? "ok" : "error");
+    (void)axk_wb2_publish_text(rsp);
+    return;
+  }
 
   if (strcmp(payload, "led=on") == 0) {
     led_anim_stop();
@@ -751,6 +895,20 @@ static void wb2_mqtt_command(const char *payload) {
     return;
   }
 
+  /* 空气质量查询：air=query 或 air */
+  if (strcmp(payload, "air=query") == 0 || strcmp(payload, "air") == 0) {
+    static char rsp[112];
+    axk_m702_data_t d;
+
+    if (!axk_m702_get(&d)) {
+      (void)axk_wb2_publish_text("air=no_data");
+    } else {
+      air_quality_format_en(&d, rsp, sizeof(rsp), ';');
+      (void)axk_wb2_publish_text(rsp);
+    }
+    return;
+  }
+
   if (strcmp(payload, "clock=on") == 0) {
     axk_relay_set(1);
     log_info("[MQTT CMD] clock on");
@@ -786,105 +944,6 @@ static void wb2_mqtt_command(const char *payload) {
   if (strncmp(payload, "ac=", 3) == 0) {
     char rsp[160];
     int groups = hxd039b2_group_count();
-
-    /* 码库浏览：ac=lib[;page=N] 或 ac=lib;brand=gree[;page=N] */
-    if (strncmp(payload, "ac=lib", 6) == 0) {
-      char brand[16] = {0};
-      int page = mqtt_cmd_int(payload, "page=", 1);
-      int total = 0;
-      int pages = 1;
-      int start = 0;
-      int cnt = 0;
-      int n = 0;
-
-      if (page < 1) page = 1;
-
-      if (mqtt_cmd_str(payload, "brand=", brand, sizeof(brand))) {
-        int brand_idx = axk_hxd_lib_find_brand(brand);
-        if (brand_idx < 0) {
-          (void)axk_wb2_publish_text("ac=lib;result=no_brand");
-          return;
-        }
-        total = axk_hxd_lib_brand_code_count(brand_idx);
-        pages = (total + IR_LIB_CODES_PER_PAGE - 1) / IR_LIB_CODES_PER_PAGE;
-        if (page > pages) page = pages;
-        start = (page - 1) * IR_LIB_CODES_PER_PAGE;
-        cnt = total - start;
-        if (cnt > IR_LIB_CODES_PER_PAGE) cnt = IR_LIB_CODES_PER_PAGE;
-        n = snprintf(rsp, sizeof(rsp), "brand=%s;count=%d;page=%d/%d;codes=",
-                     axk_hxd_lib_brand_name(brand_idx), total, page, pages);
-        for (int i = 0; i < cnt && n < (int)sizeof(rsp) - 8; i++) {
-          n += snprintf(rsp + n, sizeof(rsp) - (size_t)n, i ? ",%d" : "%d",
-                        axk_hxd_lib_brand_code(brand_idx, start + i));
-        }
-        (void)axk_wb2_publish_text(rsp);
-        return;
-      }
-
-      total = axk_hxd_lib_brand_count();
-      pages = (total + IR_LIB_BRANDS_PER_PAGE - 1) / IR_LIB_BRANDS_PER_PAGE;
-      if (page > pages) page = pages;
-      start = (page - 1) * IR_LIB_BRANDS_PER_PAGE;
-      cnt = total - start;
-      if (cnt > IR_LIB_BRANDS_PER_PAGE) cnt = IR_LIB_BRANDS_PER_PAGE;
-      n = snprintf(rsp, sizeof(rsp), "ac_lib=%d;page=%d/%d;b=", total, page, pages);
-      for (int i = 0; i < cnt && n < (int)sizeof(rsp) - 12; i++) {
-        n += snprintf(rsp + n, sizeof(rsp) - (size_t)n, i ? ",%s" : "%s",
-                      axk_hxd_lib_brand_name(start + i));
-      }
-      (void)axk_wb2_publish_text(rsp);
-      return;
-    }
-
-    /* 码库直选：ac=use;id=830 / ac=use;brand=gree;n=1 / ac=use;clear / ac=use */
-    if (strncmp(payload, "ac=use", 6) == 0) {
-      char brand[16] = {0};
-      char id_buf[12] = {0};
-      int direct_idx = hxd039b2_direct_index();
-
-      if (strstr(payload, "clear") != NULL) {
-        hxd039b2_clear_direct();
-        (void)axk_wb2_publish_text("ac=use=clear");
-        return;
-      }
-      if (strcmp(payload, "ac=use") == 0 || strstr(payload, "query") != NULL) {
-        if (direct_idx >= 0) {
-          snprintf(rsp, sizeof(rsp), "ac_use=%04X", (unsigned)direct_idx);
-        } else {
-          snprintf(rsp, sizeof(rsp), "ac_use=--");
-        }
-        (void)axk_wb2_publish_text(rsp);
-        return;
-      }
-      if (mqtt_cmd_str(payload, "id=", id_buf, sizeof(id_buf))) {
-        unsigned long value = strtoul(id_buf, NULL, 0);
-        if (value > 0xFFFFUL) {
-          (void)axk_wb2_publish_text("ac=use;result=bad_id");
-        } else {
-          hxd039b2_select_index((uint16_t)value);
-          snprintf(rsp, sizeof(rsp), "ac=use=%04X;result=ok", (unsigned)value);
-          (void)axk_wb2_publish_text(rsp);
-        }
-        return;
-      }
-      if (mqtt_cmd_str(payload, "brand=", brand, sizeof(brand))) {
-        int brand_idx = axk_hxd_lib_find_brand(brand);
-        int n = mqtt_cmd_int(payload, "n=", 1);
-        int count = (brand_idx >= 0) ? axk_hxd_lib_brand_code_count(brand_idx) : 0;
-        int code = axk_hxd_lib_brand_code(brand_idx, n - 1);
-        if (brand_idx < 0 || n < 1 || n > count || code < 0) {
-          (void)axk_wb2_publish_text("ac=use;result=no_index");
-        } else {
-          hxd039b2_select_index((uint16_t)code);
-          snprintf(rsp, sizeof(rsp), "ac=use=%04X;brand=%s;n=%d",
-                   (unsigned)code, axk_hxd_lib_brand_name(brand_idx), n);
-          (void)axk_wb2_publish_text(rsp);
-        }
-        return;
-      }
-      (void)axk_wb2_publish_text("ac=use;result=error");
-      return;
-    }
 
     if (strcmp(payload, "ac=list") == 0 || strcmp(payload, "ac=query") == 0) {
       int n = snprintf(rsp, sizeof(rsp), "ac_count=%d", groups);
@@ -931,10 +990,6 @@ static void wb2_mqtt_command(const char *payload) {
           snprintf(rsp, sizeof(rsp), "ac=group%d;cmd=%s;result=%s",
                    idx + 1, cmd_str, ret == 0 ? "ok" : "error");
         }
-      } else if (hxd039b2_direct_active()) {
-        hxd039b2_send_cmd(cmd);
-        snprintf(rsp, sizeof(rsp), "ac=lib;index=%04X;cmd=%s;result=ok",
-                 (unsigned)hxd039b2_direct_index(), cmd_str);
       } else if (groups > 0) {
         ret = hxd039b2_send_all(cmd);
         snprintf(rsp, sizeof(rsp), "ac=all;cmd=%s;groups=%d;result=%s",
@@ -951,22 +1006,13 @@ static void wb2_mqtt_command(const char *payload) {
       int idx = mqtt_group_index(payload);
       int temp = mqtt_cmd_int(payload, "value=", 26);
       int ret = -1;
-      bool direct = !mqtt_has_group(payload) && hxd039b2_direct_active();
       if (temp < 16) temp = 16;
       if (temp > 31) temp = 31;
-      if (direct) {
-        hxd039b2_send_cmd((uint8_t)(0x40 + (temp - 16)));
-        ret = 0;
-      } else if (ir_group_exists(idx)) {
+      if (ir_group_exists(idx)) {
         ret = hxd039b2_send_group((uint8_t)idx, (uint8_t)(0x40 + (temp - 16)));
       }
-      if (direct) {
-        snprintf(rsp, sizeof(rsp), "ac=temp;index=%04X;value=%d;result=%s",
-                 (unsigned)hxd039b2_direct_index(), temp, ret == 0 ? "ok" : "error");
-      } else {
-        snprintf(rsp, sizeof(rsp), "ac=temp;group=%d;value=%d;result=%s",
-                 idx + 1, temp, ret == 0 ? "ok" : "error");
-      }
+      snprintf(rsp, sizeof(rsp), "ac=temp;group=%d;value=%d;result=%s",
+               idx + 1, temp, ret == 0 ? "ok" : "error");
       (void)axk_wb2_publish_text(rsp);
       return;
     }
@@ -976,7 +1022,6 @@ static void wb2_mqtt_command(const char *payload) {
       int idx = mqtt_group_index(payload);
       uint8_t cmd = 0;
       int ret = -1;
-      bool direct = !mqtt_has_group(payload) && hxd039b2_direct_active();
       if (mqtt_cmd_str(payload, "value=", val, sizeof(val))) {
         if (strcmp(val, "auto") == 0) cmd = (uint8_t)HXD_AC_MODE_AUTO;
         else if (strcmp(val, "cool") == 0) cmd = (uint8_t)HXD_AC_MODE_COOL;
@@ -984,19 +1029,11 @@ static void wb2_mqtt_command(const char *payload) {
         else if (strcmp(val, "fan") == 0) cmd = (uint8_t)HXD_AC_MODE_FAN;
         else if (strcmp(val, "heat") == 0) cmd = (uint8_t)HXD_AC_MODE_HEAT;
       }
-      if (cmd != 0 && direct) {
-        hxd039b2_send_cmd(cmd);
-        ret = 0;
-      } else if (cmd != 0 && ir_group_exists(idx)) {
+      if (cmd != 0 && ir_group_exists(idx)) {
         ret = hxd039b2_send_group((uint8_t)idx, cmd);
       }
-      if (direct) {
-        snprintf(rsp, sizeof(rsp), "ac=mode;index=%04X;value=%s;result=%s",
-                 (unsigned)hxd039b2_direct_index(), val[0] ? val : "?", ret == 0 ? "ok" : "error");
-      } else {
-        snprintf(rsp, sizeof(rsp), "ac=mode;group=%d;value=%s;result=%s",
-                 idx + 1, val[0] ? val : "?", ret == 0 ? "ok" : "error");
-      }
+      snprintf(rsp, sizeof(rsp), "ac=mode;group=%d;value=%s;result=%s",
+               idx + 1, val[0] ? val : "?", ret == 0 ? "ok" : "error");
       (void)axk_wb2_publish_text(rsp);
       return;
     }
@@ -1006,26 +1043,17 @@ static void wb2_mqtt_command(const char *payload) {
       int idx = mqtt_group_index(payload);
       uint8_t cmd = 0;
       int ret = -1;
-      bool direct = !mqtt_has_group(payload) && hxd039b2_direct_active();
       if (mqtt_cmd_str(payload, "value=", val, sizeof(val))) {
         if (strcmp(val, "auto") == 0) cmd = (uint8_t)HXD_AC_FAN_AUTO;
         else if (strcmp(val, "low") == 0) cmd = (uint8_t)HXD_AC_FAN_LOW;
         else if (strcmp(val, "mid") == 0) cmd = (uint8_t)HXD_AC_FAN_MID;
         else if (strcmp(val, "high") == 0) cmd = (uint8_t)HXD_AC_FAN_HIGH;
       }
-      if (cmd != 0 && direct) {
-        hxd039b2_send_cmd(cmd);
-        ret = 0;
-      } else if (cmd != 0 && ir_group_exists(idx)) {
+      if (cmd != 0 && ir_group_exists(idx)) {
         ret = hxd039b2_send_group((uint8_t)idx, cmd);
       }
-      if (direct) {
-        snprintf(rsp, sizeof(rsp), "ac=fan;index=%04X;value=%s;result=%s",
-                 (unsigned)hxd039b2_direct_index(), val[0] ? val : "?", ret == 0 ? "ok" : "error");
-      } else {
-        snprintf(rsp, sizeof(rsp), "ac=fan;group=%d;value=%s;result=%s",
-                 idx + 1, val[0] ? val : "?", ret == 0 ? "ok" : "error");
-      }
+      snprintf(rsp, sizeof(rsp), "ac=fan;group=%d;value=%s;result=%s",
+               idx + 1, val[0] ? val : "?", ret == 0 ? "ok" : "error");
       (void)axk_wb2_publish_text(rsp);
       return;
     }
@@ -1092,7 +1120,7 @@ static void wb2_mqtt_command(const char *payload) {
     memset(&st, 0, sizeof(st));
     (void)axk_wb2_get_status(&st);
     snprintf(rsp, sizeof(rsp),
-             "temp=%s%d.%d;hum=%d.%d;presence=%d;relay=%d;ntp=%s",
+             "SHT30_temp=%s%d.%d;SHT30_hum=%d.%d;presence=%d;relay=%d;ntp=%s",
              g_temp < 0 ? "-" : "", t10 / 10, t10 % 10,
              h10 / 10, h10 % 10,
              radar_last_present ? 1 : 0, relay ? 1 : 0,
@@ -1125,7 +1153,7 @@ static void wb2_mqtt_command(const char *payload) {
   }
 
   if (strcmp(payload, "help") == 0) {
-    (void)axk_wb2_publish_text("cmd=led,clock,ac,sensor,radar,ntp,net");
+    (void)axk_wb2_publish_text("cmd=led,air,clock,ac,scene,sensor,radar,ntp,net");
     return;
   }
 
@@ -2427,13 +2455,6 @@ static void draw_ir_status(void) {
   char buf[32];
   int st = hxd039b2_learn_state();
   int active = hxd039b2_active_group();
-  int direct = hxd039b2_direct_index();
-
-  if (direct >= 0 && st != HXD_LEARN_ACTIVE) {
-    snprintf(buf, sizeof(buf), "  直选:%04X    ", (unsigned)direct);
-    axk_ssd1306_show_utf8_str(0, 2, buf);
-    return;
-  }
 
   switch (st) {
   case HXD_LEARN_ACTIVE:
@@ -2775,13 +2796,14 @@ static void send_mcp_tool_list(void) {
     "mcp-tool "
     "{\"role\":\"MCU\",\"msgType\":\"MCP\",\"data\":"
     "{\"tools\":["
-    "{\"name\":\"ac\",\"description\":\"空调：开关/温度/模式/风速\",\"inputSchema\":{\"properties\":{\"power\":{\"description\":\"on/off\",\"type\":\"string\"},\"temperature\":{\"description\":\"16-31\",\"type\":\"number\"},\"mode\":{\"description\":\"auto/cool/dry/fan/heat\",\"type\":\"string\"},\"fan\":{\"description\":\"auto/low/mid/high\",\"type\":\"string\"}}}},"
-    "{\"name\":\"ledstrip\",\"description\":\"灯带：开关/颜色/亮度；时钟：clock_on打开/clock_off关闭/clock_query查询\",\"inputSchema\":{\"properties\":{\"mode\":{\"description\":\"on/off/set/query/clock_on/clock_off/clock_query\",\"type\":\"string\"},\"r\":{\"description\":\"0-255\",\"type\":\"number\"},\"g\":{\"description\":\"0-255\",\"type\":\"number\"},\"b\":{\"description\":\"0-255\",\"type\":\"number\"},\"brightness\":{\"description\":\"0-100\",\"type\":\"number\"}}}},"
-    "{\"name\":\"temperature_humidity\",\"description\":\"查询当前环境温度和湿度\",\"inputSchema\":{\"properties\":{}}}"
+    "{\"name\":\"ac\",\"description\":\"空调\",\"inputSchema\":{\"properties\":{\"power\":{\"description\":\"on/off\",\"type\":\"string\"},\"temperature\":{\"description\":\"16-31\",\"type\":\"number\"},\"mode\":{\"description\":\"auto/cool/dry/fan/heat\",\"type\":\"string\"},\"fan\":{\"description\":\"auto/low/mid/high\",\"type\":\"string\"}}}},"
+    "{\"name\":\"ledstrip\",\"description\":\"灯带/时钟\",\"inputSchema\":{\"properties\":{\"mode\":{\"description\":\"on/off/set/query/clock_on/clock_off/clock_query\",\"type\":\"string\"},\"r\":{\"description\":\"0-255\",\"type\":\"number\"},\"g\":{\"description\":\"0-255\",\"type\":\"number\"},\"b\":{\"description\":\"0-255\",\"type\":\"number\"},\"brightness\":{\"description\":\"0-100\",\"type\":\"number\"}}}},"
+    "{\"name\":\"air_quality\",\"description\":\"空气质量\",\"inputSchema\":{\"properties\":{}}},"
+    "{\"name\":\"scene\",\"description\":\"阅读(学习)/回家/睡眠/离开\",\"inputSchema\":{\"properties\":{\"mode\":{\"description\":\"read/home/sleep/away\",\"type\":\"string\"}}}}"
     "]}}";
   uartPortSendData((char *)mcp_tools_fmt, strlen(mcp_tools_fmt));
   uartPortSendData("\r\n", 2);
-  log_info("[MCP] mcp-tool sent (3 tools, %d bytes)", (int)strlen(mcp_tools_fmt));
+  log_info("[MCP] mcp-tool sent (4 tools, %d bytes)", (int)strlen(mcp_tools_fmt));
 }
 
 /**
@@ -2789,7 +2811,7 @@ static void send_mcp_tool_list(void) {
  *
  * @param[in] devices_on true=开灯/开时钟/开空调，false=全部关闭
  * @return 无
- * @note 空调只控制当前码组或码库直选型号，不会遍历所有学习组。
+ * @note 空调只控制当前学习码组，不会遍历所有学习组。
  */
 static void radar_auto_apply(bool devices_on)
 {
@@ -2813,9 +2835,7 @@ static void radar_auto_apply(bool devices_on)
     log_info("[RADAR] auto: devices OFF");
   }
 
-  if (hxd039b2_direct_active()) {
-    hxd039b2_send_cmd(cmd);
-  } else {
+  {
     int act = hxd039b2_active_group();
     if (act >= 0) {
       (void)hxd039b2_send_group((uint8_t)act, cmd);
@@ -2896,10 +2916,14 @@ void StartDefaultTask(void *argument)
   (void)axk_wb2_init();
   axk_wb2_set_cmd_callback(wb2_mqtt_command);
 
+  /* 初始化 M702 七合一空气质量模组（PB14 软串口 RX，9600） */
+  (void)axk_m702_init();
+  log_info("M702 init done (PB14 RX, 9600)");
+
   /* 空调控制：电源/温度/模式/风速 合并为一个工具 */
   memset(&t, 0, sizeof(t));
   t.name = "ac";
-  t.description = "空调控制工具，可开关机、设置温度、模式和风速，一次调用可传多个参数";
+  t.description = "空调控制：开关/温度/模式/风速";
   t.inputSchema.properties[0].name = "power";
   t.inputSchema.properties[0].description = "on打开空调 / off关闭空调 (可选)";
   t.inputSchema.properties[0].type = MCP_SERVER_TOOL_TYPE_STRING;
@@ -2918,7 +2942,7 @@ void StartDefaultTask(void *argument)
 
   memset(&t, 0, sizeof(t));
   t.name = "ledstrip";
-  t.description = "WS2812灯带和时钟电源：mode=on/off/set/breath/gradient/rainbow/query控制灯带，mode=clock_on/clock_off/clock_query控制时钟继电器";
+  t.description = "灯带与时钟电源控制";
   t.inputSchema.properties[0].name = "r";
   t.inputSchema.properties[0].description = "红色分量 0-255";
   t.inputSchema.properties[0].type = MCP_SERVER_TOOL_TYPE_NUMBER;
@@ -2932,12 +2956,23 @@ void StartDefaultTask(void *argument)
   t.checkRequestHandler = ledstrip_check_handler;
   emMCP_AddToolToToolList(&t);
 
-  /* 温湿度查询 */
+  /* 空气质量查询（M702 七合一：CO2/甲醛/TVOC/PM2.5/PM10/温度/湿度） */
   memset(&t, 0, sizeof(t));
-  t.name = "temperature_humidity";
-  t.description = "环境温湿度查询工具，返回当前温度(摄氏度)和湿度(百分比)";
-  t.setRequestHandler = temp_humidity_set_handler;
-  t.checkRequestHandler = temp_humidity_check_handler;
+  t.name = "air_quality";
+  t.description = "空气质量与温湿度查询";
+  t.setRequestHandler = air_quality_set_handler;
+  t.checkRequestHandler = air_quality_check_handler;
+  emMCP_AddToolToToolList(&t);
+
+  /* 一键场景：阅读 / 回家 / 睡眠 / 离开 */
+  memset(&t, 0, sizeof(t));
+  t.name = "scene";
+  t.description = "场景：阅读(学习)/回家/睡眠/离开";
+  t.inputSchema.properties[0].name = "mode";
+  t.inputSchema.properties[0].description = "read阅读(学习) / home回家 / sleep睡眠 / away离开";
+  t.inputSchema.properties[0].type = MCP_SERVER_TOOL_TYPE_STRING;
+  t.setRequestHandler = scene_set_handler;
+  t.checkRequestHandler = scene_check_handler;
   emMCP_AddToolToToolList(&t);
 
 #ifndef EMMCP_MANUAL_TOOLS_ONLY
@@ -2963,10 +2998,24 @@ void StartDefaultTask(void *argument)
 
     /* 网络：更新上报数据、处理 AT 返回、跑 Wi-Fi/MQTT/NTP 状态机 */
     {
+      static uint32_t air_last_tick = 0;
       uint8_t relay_state = 0;
+      uint32_t now_ms = HAL_GetTick();
+      axk_m702_data_t air;
+
       (void)axk_relay_get(&relay_state);
       axk_wb2_update_data((float)g_temp, (float)g_hum,
                           radar_last_present, relay_state != 0);
+
+      /* M702 每 2 秒一帧，1 秒同步一次即可，避免主循环频繁关中断 */
+      if ((uint32_t)(now_ms - air_last_tick) >= 1000U) {
+        bool air_ok;
+        air_last_tick = now_ms;
+        air_ok = axk_m702_get(&air);
+        axk_wb2_update_air(air.eco2, air.ch2o, air.tvoc,
+                           air.pm25, air.pm10, air_ok);
+      }
+
       axk_wb2_poll();
       axk_wb2_tick();
     }

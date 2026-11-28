@@ -45,8 +45,6 @@ typedef struct __attribute__((packed)) {
 static hxd_store_t s_axk_store;
 static uint8_t ac_codeGrud[2] = {0x03, 0x3E};
 static uint8_t s_axk_active_group = 0;
-static bool    s_axk_direct_active = false;
-static uint16_t s_axk_direct_index = 0;
 
 /* ── 学习状态 ── */
 typedef enum {
@@ -92,7 +90,6 @@ static void s_axk_set_active(uint8_t slot)
     return;
   }
   s_axk_active_group = slot;
-  s_axk_direct_active = false;
   ac_codeGrud[0] = s_axk_store.groups[slot][0];
   ac_codeGrud[1] = s_axk_store.groups[slot][1];
 }
@@ -492,64 +489,10 @@ void hxd039b2_clear_all(void)
   s_axk_store.count = 0;
   s_axk_store.valid_mask = 0;
   s_axk_active_group = 0;
-  s_axk_direct_active = false;
-  s_axk_direct_index = 0;
   ac_codeGrud[0] = 0x03;
   ac_codeGrud[1] = 0x3E;
   s_axk_save_pending = true;
   log_info("IR groups cleared");
 }
 
-/**
- * @brief 直接选用码库里的索引号（不占用学习槽位）
- *
- * @param[in] index 2 字节码库索引（如格力第 1 组为 0x033E）
- * @return 无
- */
-void hxd039b2_select_index(uint16_t index)
-{
-  s_axk_direct_active = true;
-  s_axk_direct_index = index;
-  ac_codeGrud[0] = (uint8_t)(index >> 8);
-  ac_codeGrud[1] = (uint8_t)(index & 0xFFU);
-  log_info("IR lib select: %04X", (unsigned)index);
-}
 
-/**
- * @brief 退出码库直选，恢复当前学习组
- *
- * @return 无
- */
-void hxd039b2_clear_direct(void)
-{
-  s_axk_direct_active = false;
-
-  if (s_axk_slot_valid(s_axk_active_group)) {
-    ac_codeGrud[0] = s_axk_store.groups[s_axk_active_group][0];
-    ac_codeGrud[1] = s_axk_store.groups[s_axk_active_group][1];
-  } else {
-    ac_codeGrud[0] = 0x03;
-    ac_codeGrud[1] = 0x3E;
-  }
-  log_info("IR lib direct cleared");
-}
-
-/**
- * @brief 是否处于码库直选状态
- *
- * @return bool true=直选码库索引，false=使用学习组
- */
-bool hxd039b2_direct_active(void)
-{
-  return s_axk_direct_active;
-}
-
-/**
- * @brief 获取当前直选的码库索引
- *
- * @return int 索引号；未直选返回 -1
- */
-int hxd039b2_direct_index(void)
-{
-  return s_axk_direct_active ? (int)s_axk_direct_index : -1;
-}

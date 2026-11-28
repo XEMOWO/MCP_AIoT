@@ -39,13 +39,14 @@ extern "C" {
 #define emMCP_free      vPortFree
 #define emMCP_delay     osDelay
 
-/* 工具数量上限：空调 / 灯带（含时钟电源）/ 温湿度（含 GY-9960）共 3 个
- * 注意：AI 模组本地还有 Speaker/LED 两个工具，外部工具保持 3 个可避免
- * 超出模组/云端的工具总数量限制。 */
+/* 工具数量上限：空调 / 灯带 / 空气质量 / 场景 共 4 个
+ * 注意：AI 模组本地还有 Speaker/LED 两个工具。若模组报 Tools NULL 或
+ * 场景工具不生效，说明超过了模组/云端工具数量限制，可把场景塞进 ledstrip
+ * 后把这里改回 3。 */
 #ifdef MCP_SERVER_TOOL_NUMBLE_MAX
 #undef MCP_SERVER_TOOL_NUMBLE_MAX
 #endif
-#define MCP_SERVER_TOOL_NUMBLE_MAX 3
+#define MCP_SERVER_TOOL_NUMBLE_MAX 4
 
 /* 手动模式：只用手写 JSON 字符串注册工具到 AI 模组，
    emMCP_AddToolToToolList 只注册到静态数组（mcp_tool_arry），

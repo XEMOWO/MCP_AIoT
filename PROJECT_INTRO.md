@@ -14,13 +14,14 @@
 
 ## 亮点
 
-- 🤖 **3 个 MCP 工具** — 空调控制（电源/温度/模式/风速）、灯带、温湿度查询
+- 🤖 **4 个 MCP 工具** — 空调控制（电源/温度/模式/风速）、灯带、空气质量（含温湿度）、一键场景
 - 🖥 **10 页 OLED 交互界面** — AI 表情/状态主界面 + 按键翻页，信息一目了然
 - 💡 **灯带控制** — 语音开灯默认暖黄色，关灯完全熄灭，支持调色/亮度
 - 🔴 **红外学习万能遥控** — 学习任意遥控器，告别找遥控
 - 🎨 **WS2812 全彩灯带** — 远程调色、开关、亮度控制
 - 📶 **Wi-Fi 远程控制** — Ai-WB2-01S + MQTT 实时上报/控制，支持 NTP 校时
 - 📡 **雷达人体存在检测** — Rd-03L_V2，MQTT 可查询 presence
+- 🌫 **七合一空气质量** — M702：二氧化碳/甲醛/挥发物/PM2.5/PM10/温湿度
 - 🐱 **彩蛋：猫咪像素动画** — 28 帧 OLED 动画
 
 ---
@@ -32,7 +33,8 @@
 | STM32F103CBTx | 主控 (128KB Flash / 20KB RAM) |
 | AiPi-PalChatV1 | AI 语音模组 |
 | SSD1306 128×64 | OLED 显示屏 |
-| SHT30 | 温湿度传感器 |
+| SHT30 | 温湿度传感器（OLED/MQTT 本地显示） |
+| M702 | 七合一空气质量模组（二氧化碳/甲醛/挥发物/PM2.5/PM10/温湿度） |
 | HXD039B2 | 红外学习/发射模块 |
 | WS2812B ×60 | RGB 可寻址灯带 |
 | Ai-WB2-01S | Wi-Fi 模组（MQTT/NTP/BluFi 配网） |
@@ -56,7 +58,8 @@ FreeRTOS (3 任务)
         │
         ├─ ac                  — 空调控制(电源/温度/模式/风速)
         ├─ ledstrip            — 灯带控制
-        └─ temperature_humidity — 温湿度查询
+        ├─ air_quality          — 空气质量+温湿度查询 (M702)
+        └─ scene                — 阅读/回家/睡眠/离开一键场景
         │
         ▼
     BSP 驱动层 (SPI / I²C / PWM+DMA / UART)
@@ -89,9 +92,9 @@ MCU:  → 红外发射 → 空调启动
  AI:  → ledstrip.set({r:255, g:180, b:50, brightness:50})
 MCU:  → WS2812 全灯变色
 
-用户: "现在室内温度多少"
- AI:  → temperature_humidity.set({})
-MCU:  → 返回 "temperature=25.6C,humidity=48.2%"
+用户: "现在室内温度多少 / 空气质量怎么样"
+ AI:  → air_quality.set({})
+MCU:  → 返回 "二氧化碳=650,甲醛=12,挥发物=88,PM2.5=9,PM10=15,温度=25.6,湿度=48.2"
 
 用户: "开灯"
  AI:  → ledstrip.set({mode:"on"})
@@ -110,7 +113,8 @@ MCU:  → WS2812 完全熄灭
 |--------|------|------|
 | **ac** | `power` (on/off)、`temperature` (16-31)、`mode` (auto/cool/dry/fan/heat)、`fan` (auto/low/mid/high)，均可选 | 空调开关机/温度/模式/风速（红外） |
 | **ledstrip** | `mode/r/g/b/brightness` | 灯带颜色控制 |
-| **temperature_humidity** | 无参数 | 查询 SHT30 温度与湿度 |
+| **air_quality** | 无参数 | 查询 M702：二氧化碳/甲醛/挥发物/PM2.5/PM10/温度/湿度 |
+| **scene** | `mode`: read/home/sleep/away | 一键场景：阅读/回家/睡眠/离开 |
 
 ---
 
@@ -131,7 +135,7 @@ MCU 返回 `mcp-responsive {"role":"MCU","msgType":"status","data":true}`，同�
 ```
 emMCP-Home/
 ├── Core/                # CubeMX 生成代码 + 核心逻辑
-├── components/          # 外设驱动 (SHT3x/SSD1306/WS2812/HXD039B2/Radar)
+├── components/          # 外设驱动 (SHT3x/SSD1306/WS2812/HXD039B2/Radar/M702)
 ├── Bsp/                 # 板级支持 (SPI/I²C/PWM+DMA/Delay)
 ├── Drivers/             # STM32 HAL + CMSIS
 ├── Middlewares/         # FreeRTOS
