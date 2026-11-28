@@ -78,7 +78,7 @@ const osThreadAttr_t defaultTask_attributes = {
   .name = "defaultTask",
   /* MCP 工具回调里会叠加 cJSON + log_printf 的栈，放大到 1.5KB 防止溢出 */
   .stack_size = 384 * 4,
-  .priority = (osPriority_t) osPriorityNormal,
+  .priority = (osPriority_t) 1,
 };
 /* Definitions for sht3x_read */
 osThreadId_t sht3x_readHandle;
@@ -86,14 +86,14 @@ const osThreadAttr_t sht3x_read_attributes = {
   .name = "sht3x_read",
   /* UI 任务叠加 OLED 绘制 + GY-9960 轮询，放大到 1.25KB */
   .stack_size = 320 * 4,
-  .priority = (osPriority_t) osPriorityNormal1,
+  .priority = (osPriority_t) 2,
 };
 /* Definitions for ws2812_mode */
 osThreadId_t ws2812_modeHandle;
 const osThreadAttr_t ws2812_mode_attributes = {
   .name = "ws2812_mode",
   .stack_size = 256 * 4,
-  .priority = (osPriority_t) osPriorityNormal2,
+  .priority = (osPriority_t) 3,
 };
 
 /* Private function prototypes -----------------------------------------------*/
@@ -106,8 +106,9 @@ static void ai_face_tick(void);
 
 static uint8_t rxBuffer[RXBUFFSER_MAX_SIZE] = {0};
 static char     rx_msg_buf[RX_MSG_MAX][RXBUFFSER_MAX_SIZE];
+static volatile uint8_t rx_msg_head = 0;
+static volatile uint8_t rx_msg_tail = 0;
 static volatile uint8_t rx_msg_count = 0;
-static uint8_t  rx_msg_idx = 0;
 static emMCP_t emMCP;
 axk_ws2812_strip_t ws2812 = {.led_count = WS2812_MAX_NUM};
 color_t RED = {0xff, 0x00, 0x00};
@@ -155,9 +156,19 @@ static int8_t  scroll_dir    = 1;
 static char    mcp_text_buf[128] = "";
 static uint8_t mcp_scroll_off = 0;
 static int8_t  mcp_scroll_dir = 1;
-static char    rx_raw_buf[RXBUFFSER_MAX_SIZE];
-static uint16_t rx_raw_size = 0;
-static volatile uint8_t rx_raw_pending = 0;
+static char    rx_raw_buf[RXBUFFSER_MAX_SIZE];   /* defaultTask 解析用稳定副本 */
+
+/* ---- 系统诊断/健康计数 ---- */
+static volatile uint32_t diag_uart2_err     = 0;  /* USART2 ORE/FE/NE 次数 */
+static volatile uint32_t diag_ai_last_tick  = 0;  /* 最后一条 AI 串口消息 */
+static volatile uint32_t diag_mcp_last_tick = 0;  /* 最后一次 MCP 事件 */
+static volatile uint32_t diag_ai_start     = 0;  /* 语音模组 AI Start 次数 */
+static volatile uint8_t  diag_reset_cause  = 0;  /* 上电/复位原因 */
+static uint32_t diag_last_log_tick  = 0;
+static uint32_t diag_last_tools_tick = 0;
+static volatile uint32_t diag_heartbeat = 0;     /* defaultTask 心跳 */
+static volatile uint32_t diag_heartbeat_sht = 0; /* sht3x/OLED 任务心跳 */
+static char     diag_resp[160];
 #if CAT_ANIMATION_ENABLED
 static char    mcp_fs_text[512] = "";
 static volatile uint8_t mcp_fs_active = 0;
@@ -777,6 +788,55 @@ static bool ir_group_exists(int idx) {
  *   led=set;r=255;g=180;b=50;brightness=50
  *   clock=on / clock=off
  */
+/* ---- 系统诊断 ---- */
+static void diag_read_reset_cause(void)
+{
+  uint32_t csr = RCC->CSR;
+  uint8_t r = 0;
+
+  if (csr & RCC_CSR_PORRSTF)  r |= 0x01; /* 上电 */
+  if (csr & RCC_CSR_PINRSTF)  r |= 0x02; /* 复位脚 */
+  if (csr & RCC_CSR_SFTRSTF)  r |= 0x04; /* 软件复位 */
+  if (csr & RCC_CSR_IWDGRSTF) r |= 0x08; /* 独立看门狗 */
+  if (csr & RCC_CSR_WWDGRSTF) r |= 0x10; /* 窗口看门狗 */
+  if (csr & RCC_CSR_LPWRRSTF) r |= 0x20; /* 低功耗 */
+  diag_reset_cause = r;
+  __HAL_RCC_CLEAR_RESET_FLAGS();
+}
+
+static void iwdg_init(void)
+{
+  /* LSI ~40kHz / 64 = 625Hz，RLR=6250 约 10 秒。
+   * defaultTask 每轮刷新心跳；ws2812 任务每 30ms 刷新 IWDG，
+   * 但心跳超过 6 秒没更新就停止刷新，让看门狗复位。 */
+  DBGMCU->CR |= DBGMCU_CR_DBG_IWDG_STOP;
+  IWDG->KR = 0xCCCC; /* start */
+  IWDG->KR = 0x5555; /* unlock PR/RLR */
+  IWDG->PR = 4;      /* /64 */
+  IWDG->RLR = 6250;
+  while (IWDG->SR != 0U) { }
+  IWDG->KR = 0xAAAA; /* refresh */
+}
+
+static void diag_format(char *buf, size_t len)
+{
+  uint32_t now = HAL_GetTick();
+  UBaseType_t sd = defaultTaskHandle ? uxTaskGetStackHighWaterMark((TaskHandle_t)defaultTaskHandle) : 0;
+  UBaseType_t ss = sht3x_readHandle ? uxTaskGetStackHighWaterMark((TaskHandle_t)sht3x_readHandle) : 0;
+  UBaseType_t sw = ws2812_modeHandle ? uxTaskGetStackHighWaterMark((TaskHandle_t)ws2812_modeHandle) : 0;
+  uint32_t al = diag_ai_last_tick  ? (now - diag_ai_last_tick) / 1000U  : 0xFFFFFFFFU;
+  uint32_t ml = diag_mcp_last_tick ? (now - diag_mcp_last_tick) / 1000U : 0xFFFFFFFFU;
+
+  snprintf(buf, len,
+    "up=%lu;rst=%02X;hf=%u;hm=%u;sd=%u;ss=%u;sw=%u;ue=%lu;as=%lu;al=%lu;ml=%lu",
+    (unsigned long)(now / 1000U), (unsigned)diag_reset_cause,
+    (unsigned)xPortGetFreeHeapSize(),
+    (unsigned)xPortGetMinimumEverFreeHeapSize(),
+    (unsigned)(sd * 4U), (unsigned)(ss * 4U), (unsigned)(sw * 4U),
+    (unsigned long)diag_uart2_err, (unsigned long)diag_ai_start,
+    (unsigned long)al, (unsigned long)ml);
+}
+
 static void wb2_mqtt_command(const char *payload) {
   if (payload == NULL || payload[0] == '\0') {
     return;
@@ -1152,8 +1212,14 @@ static void wb2_mqtt_command(const char *payload) {
     return;
   }
 
+  if (strcmp(payload, "sys=query") == 0) {
+    diag_format(diag_resp, sizeof(diag_resp));
+    (void)axk_wb2_publish_text(diag_resp);
+    return;
+  }
+
   if (strcmp(payload, "help") == 0) {
-    (void)axk_wb2_publish_text("cmd=led,air,clock,ac,scene,sensor,radar,ntp,net");
+    (void)axk_wb2_publish_text("cmd=led,air,clock,ac,scene,sensor,radar,ntp,net,sys");
     return;
   }
 
@@ -1243,6 +1309,7 @@ void emMCP_EventCallback(emMCP_event_t event, mcp_server_tool_type_t type, void 
     log_raw("\r\n");
   }
   if (event == emMCP_EVENT_NONE) return;
+  diag_mcp_last_tick = HAL_GetTick();
   /* 瞬态命令响应不覆盖 AI 状态 */
   if (event == emMCP_EVENT_CMD_ERROR) {
     if (uart_data_buf) log_error("[MCP] AI ERROR: %s", uart_data_buf);
@@ -1277,6 +1344,7 @@ void emMCP_EventCallback(emMCP_event_t event, mcp_server_tool_type_t type, void 
   switch (event) {
   case emMCP_EVENT_AI_START:
     ai_event_text="AI启动";
+    diag_ai_start++;
     mcp_tools_resend = true;
     taskENTER_CRITICAL();
     ai_reply_buf[0] = '\0';
@@ -2742,7 +2810,6 @@ static void draw_page_full(void) {
   }
 }
 
-static void smoothcolorTransition_callbark(color_t color, void *arg);
 /* USER CODE END FunctionPrototypes */
 
 void StartDefaultTask(void *argument);
@@ -2895,11 +2962,14 @@ static void radar_poll(void)
 void StartDefaultTask(void *argument)
 {
   /* USER CODE BEGIN StartDefaultTask */
+  diag_read_reset_cause();
+  iwdg_init();
   HAL_UARTEx_ReceiveToIdle_DMA(&huart2, (uint8_t *)rxBuffer, sizeof(rxBuffer));
   __HAL_DMA_DISABLE_IT(huart2.hdmarx, DMA_IT_HT);
   emMCP_Init(&emMCP);
-  log_info("emMCP init done, MAX_TOOLS=%d, free heap=%u",
-           MCP_SERVER_TOOL_NUMBLE_MAX, (unsigned int)xPortGetFreeHeapSize());
+  log_info("emMCP init done, MAX_TOOLS=%d, free heap=%u, reset=%02X",
+           MCP_SERVER_TOOL_NUMBLE_MAX, (unsigned int)xPortGetFreeHeapSize(),
+           (unsigned)diag_reset_cause);
 
   /* 雷达：记录初始状态，之后只在变化时打印 */
   axk_radar_init();
@@ -2983,14 +3053,35 @@ void StartDefaultTask(void *argument)
   send_mcp_tool_list();
 
   for (;;) {
-    while (rx_msg_idx < rx_msg_count) {
-      uartPortRecvData(rx_msg_buf[rx_msg_idx], strlen(rx_msg_buf[rx_msg_idx]));
-      rx_msg_idx++;
+    diag_heartbeat = HAL_GetTick();
+    while (rx_msg_count > 0) {
+      /* 在临界区里把消息复制到稳定缓冲，避免 ISR 覆盖后 emMCP 解析到半截 JSON */
+      taskENTER_CRITICAL();
+      strncpy(rx_raw_buf, rx_msg_buf[rx_msg_tail], sizeof(rx_raw_buf) - 1U);
+      rx_raw_buf[sizeof(rx_raw_buf) - 1U] = '\0';
+      rx_msg_tail = (uint8_t)((rx_msg_tail + 1U) % RX_MSG_MAX);
+      rx_msg_count--;
+      taskEXIT_CRITICAL();
+      uartPortRecvData(rx_raw_buf, strlen(rx_raw_buf));
       emMCP_TickHandle(100);
     }
     if (mcp_tools_resend) {
       mcp_tools_resend = false;
       send_mcp_tool_list();
+    }
+
+    /* 系统诊断：每 10 秒打印；每 60 秒重发一次工具列表（防模组丢工具） */
+    {
+      uint32_t now_diag = HAL_GetTick();
+      if ((uint32_t)(now_diag - diag_last_log_tick) >= 10000U) {
+        diag_last_log_tick = now_diag;
+        diag_format(diag_resp, sizeof(diag_resp));
+        log_info("[SYS] %s", diag_resp);
+      }
+      if ((uint32_t)(now_diag - diag_last_tools_tick) >= 60000U) {
+        diag_last_tools_tick = now_diag;
+        send_mcp_tool_list();
+      }
     }
 
     /* 红外：处理学习超时/Flash 保存 */
@@ -3043,6 +3134,7 @@ void sht3x_read_task(void *argument)
   draw_page_full();
 
   for(;;){
+    diag_heartbeat_sht = HAL_GetTick();
 #if CAT_ANIMATION_ENABLED
     /* MCP 全屏文本到达时自动切到第六页(猫咪) */
     if(mcp_fs_active && page_index != 6){
@@ -3063,6 +3155,7 @@ void sht3x_read_task(void *argument)
       axk_ssd1306_write_byte(0x00, AXK_SSD1306_WRITE_CMD);
       axk_ssd1306_write_byte(0x07, AXK_SSD1306_WRITE_CMD);
       for(;;){
+        diag_heartbeat_sht = HAL_GetTick();
         if(mcp_fs_active) break;
         if(btn_pressed(BTN_UP_PIN)){
           page_index=(page_index+PAGE_COUNT-1)%PAGE_COUNT;
@@ -3095,6 +3188,7 @@ void sht3x_read_task(void *argument)
     if(page_index==6){
       /* 猫咪动画已禁用，仅响应按键 */
       for(;;){
+        diag_heartbeat_sht = HAL_GetTick();
         osDelay(pdMS_TO_TICKS(100));
         radar_poll();
         if(btn_pressed(BTN_UP_PIN)){
@@ -3156,6 +3250,10 @@ void ws2812_modeTask(void *argument)
   axk_ws2812_set_all_pixels_color(0, 0, 0, 0.0f);
   for(;;){
     /* 呼吸/渐变/彩虹动画帧刷新，约 33 FPS；静态模式直接返回 */
+    if ((uint32_t)(HAL_GetTick() - diag_heartbeat) < 6000U &&
+        (uint32_t)(HAL_GetTick() - diag_heartbeat_sht) < 6000U) {
+      IWDG->KR = 0xAAAA; /* defaultTask 和 OLED 任务心跳都正常才喂狗 */
+    }
     led_anim_tick();
     osDelay(pdMS_TO_TICKS(30));
   }
@@ -3167,22 +3265,19 @@ void ws2812_modeTask(void *argument)
 void HAL_UARTEx_RxEventCallback(UART_HandleTypeDef *huart, uint16_t Size) {
   if (huart == &huart2) {
     uint16_t sz = Size < RXBUFFSER_MAX_SIZE ? Size : RXBUFFSER_MAX_SIZE - 1;
-    memcpy(rx_raw_buf, rxBuffer, sz);
-    rx_raw_buf[sz] = '\0';
-    rx_raw_size = sz;
-    rx_raw_pending = 1;
-    HAL_UARTEx_ReceiveToIdle_DMA(&huart2, rxBuffer, RXBUFFSER_MAX_SIZE);
-    __HAL_DMA_DISABLE_IT(huart2.hdmarx, DMA_IT_HT);
+    char *p = (char *)rxBuffer;
 
-    /* 拆包：用大括号深度匹配，正确处理 {"data":{...}} 嵌套 JSON */
-    char *p = (char *)rx_raw_buf;
-    rx_msg_count = 0;
-    while (rx_msg_count < RX_MSG_MAX) {
-      char *start = memchr(p, '{', sz - (p - (char *)rx_raw_buf));
+    diag_ai_last_tick = HAL_GetTick();
+    rxBuffer[sz] = '\0';
+
+    /* 拆包：用大括号深度匹配，正确处理 {"data":{...}} 嵌套 JSON。
+     * 直接解析 DMA 缓冲，解析完再重新开启 DMA，省掉一份 512B 原始缓冲。 */
+    while (p < (char *)rxBuffer + sz) {
+      char *start = memchr(p, '{', (size_t)((char *)rxBuffer + sz - p));
       if (!start) break;
       int depth = 0;
       char *end = start;
-      while (end < (char *)rx_raw_buf + sz) {
+      while (end < (char *)rxBuffer + sz) {
         if (*end == '{') depth++;
         else if (*end == '}') {
           depth--;
@@ -3191,19 +3286,50 @@ void HAL_UARTEx_RxEventCallback(UART_HandleTypeDef *huart, uint16_t Size) {
         end++;
       }
       if (depth != 0) break;
-      int len = end - start + 1;
+      int len = (int)(end - start + 1);
       if (len >= RXBUFFSER_MAX_SIZE) len = RXBUFFSER_MAX_SIZE - 1;
-      memcpy(rx_msg_buf[rx_msg_count], start, len);
-      rx_msg_buf[rx_msg_count][len] = '\0';
-      rx_msg_count++;
+      /* 环形队列：ISR 写 head/count，defaultTask 在临界区读 tail/count */
+      if (rx_msg_count < RX_MSG_MAX) {
+        memcpy(rx_msg_buf[rx_msg_head], start, (size_t)len);
+        rx_msg_buf[rx_msg_head][len] = '\0';
+        rx_msg_head = (uint8_t)((rx_msg_head + 1U) % RX_MSG_MAX);
+        rx_msg_count++;
+      }
       p = end + 1;
     }
-    /* 第一条消息走原有通道，剩余的由 defaultTask 排队处理 */
-    if (rx_msg_count > 0) {
-      uartPortRecvData(rx_msg_buf[0], strlen(rx_msg_buf[0]));
-      rx_msg_idx = 1;
-    }
+
+    HAL_UARTEx_ReceiveToIdle_DMA(&huart2, rxBuffer, RXBUFFSER_MAX_SIZE);
+    __HAL_DMA_DISABLE_IT(huart2.hdmarx, DMA_IT_HT);
   }
+}
+
+/* USART2 错误处理：HAL 在 ORE/FE/NE 时会中止 DMA 接收，
+ * 必须在这里重新开启，否则语音模组还能聊天，但 MCU 再也收不到 MCP 指令。 */
+void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart) {
+  if (huart == &huart2) {
+    diag_uart2_err++;
+    __HAL_UART_CLEAR_OREFLAG(huart);
+    __HAL_UART_CLEAR_FEFLAG(huart);
+    __HAL_UART_CLEAR_NEFLAG(huart);
+    __HAL_UART_CLEAR_PEFLAG(huart);
+    huart->ErrorCode = HAL_UART_ERROR_NONE;
+    (void)HAL_UARTEx_ReceiveToIdle_DMA(&huart2, rxBuffer, RXBUFFSER_MAX_SIZE);
+    __HAL_DMA_DISABLE_IT(huart2.hdmarx, DMA_IT_HT);
+  }
+}
+
+/* FreeRTOS 内存/栈溢出钩子：不要再继续跑，记录后复位，避免静默跑飞 */
+void vApplicationMallocFailedHook(void) {
+  log_error("[SYS] malloc failed: heap=%u min=%u",
+            (unsigned)xPortGetFreeHeapSize(),
+            (unsigned)xPortGetMinimumEverFreeHeapSize());
+  NVIC_SystemReset();
+}
+
+void vApplicationStackOverflowHook(TaskHandle_t xTask, char *pcTaskName) {
+  (void)xTask;
+  log_error("[SYS] stack overflow: %s", pcTaskName ? pcTaskName : "?");
+  NVIC_SystemReset();
 }
 
 /* USER CODE END Application */

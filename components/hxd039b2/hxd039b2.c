@@ -394,17 +394,6 @@ void hxd039b2_poll(void)
   }
 }
 
-/* ── 码组读写 ── */
-void hxd039b2_get_codeGrud(uint8_t *buf)
-{
-  buf[0] = ac_codeGrud[0];
-  buf[1] = ac_codeGrud[1];
-}
-void hxd039b2_set_codeGrud(uint8_t h, uint8_t l)
-{
-  ac_codeGrud[0] = h;
-  ac_codeGrud[1] = l;
-}
 int hxd039b2_busy_state(void) { return busy_read(); }
 
 /* ── 多码组接口 ── */

@@ -45,12 +45,3 @@ void log_raw(const char *data) {
   HAL_UART_Transmit(&huart1, (uint8_t *)data, (uint16_t)len, 100);
 }
 
-/**
- * @brief 打印错误日志
- *
- */
-void log_init(void) {
-  // 初始化串口1
-
-  MX_USART1_UART_Init();
-}

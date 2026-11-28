@@ -10,15 +10,12 @@
  */
 #include "axk_radar.h"
 
-/** @brief 连续无人计数，外部通过 axk_radar_check_absent() 驱动 */
-static uint16_t g_radar_absent_cnt = 0;
-
 /**
  * @brief 初始化雷达模块
  */
 void axk_radar_init(void)
 {
-    g_radar_absent_cnt = 0;
+    /* 雷达只有 OT1 单脚，初始化在 MX_GPIO_Init() 完成 */
 }
 
 /**
@@ -29,44 +26,4 @@ void axk_radar_init(void)
 bool axk_radar_is_present(void)
 {
     return (HAL_GPIO_ReadPin(RADAR_GPIO_Port, RADAR_Pin) == GPIO_PIN_SET);
-}
-
-/**
- * @brief 获取连续无人计数
- */
-uint16_t axk_radar_get_absent_count(void)
-{
-    return g_radar_absent_cnt;
-}
-
-/**
- * @brief 重置连续无人计数
- */
-void axk_radar_reset_absent_count(void)
-{
-    g_radar_absent_cnt = 0;
-}
-
-/**
- * @brief 累加无人计数并检查是否达到阈值
- *
- * 调用方应周期性（~100ms）调用此函数。
- * 当 PA8=HIGH（有人）时自动清零计数。
- * 当 PA8=LOW（无人）时累加计数。
- *
- * @return true  连续无人次数 >= AXK_RADAR_ABSENT_THRESHOLD
- * @return false 尚未达到阈值
- */
-bool axk_radar_check_absent(void)
-{
-    if (axk_radar_is_present()) {
-        g_radar_absent_cnt = 0;
-        return false;
-    }
-
-    if (g_radar_absent_cnt < AXK_RADAR_ABSENT_THRESHOLD) {
-        g_radar_absent_cnt++;
-    }
-
-    return (g_radar_absent_cnt >= AXK_RADAR_ABSENT_THRESHOLD);
 }

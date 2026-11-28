@@ -139,51 +139,12 @@ color_t interpolatecolor_t(color_t start, color_t end, float t)
 	return result;
 }
 
-// 1. 线性缓动（无加速）
-static float easeLinear(float t)
-{
-	return t;
-}
-
-// 2. 二次方缓动（先慢后快）
-static float easeInQuad(float t)
-{
-	return t * t;
-}
-
-// 3. 二次方缓动（先快后慢）
-static float easeOutQuad(float t)
-{
-	return -t * (t - 2);
-}
-
 // 4. 二次方缓动（先慢中间快后慢）
 static float easeInOutQuad(float t)
 {
 	if (t < 0.5f)
 		return 2 * t * t;
 	return -1 + (4 - 2 * t) * t;
-}
-
-// 5. 三次方缓动（快速加速）
-static float easeInCubic(float t)
-{
-	return t * t * t;
-}
-
-// 6. 三次方缓动（快速减速）
-static float easeOutCubic(float t)
-{
-	t--;
-	return t * t * t + 1;
-}
-
-// 7. 弹性缓动（结束时有回弹效果）
-static float easeOutElastic(float t)
-{
-	if (t == 0 || t == 1)
-		return t;
-	return pow(2, -10 * t) * sin((t * 10 - 0.75) * (2 * M_PI) / 3) + 1;
 }
 
 // 8. 弹跳缓动（结束时有弹跳效果）

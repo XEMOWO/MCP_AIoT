@@ -35,7 +35,6 @@ typedef enum
   LOG_LEVEL_FATAL
 } LogLevel;
 
-void log_init(void);
 void log_printf(const char *format, ...);
 void log_raw(const char *data);
 extern LogLevel g_log_level;

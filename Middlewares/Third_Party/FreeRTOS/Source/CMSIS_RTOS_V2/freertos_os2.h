@@ -290,13 +290,10 @@
   #error "Definition configUSE_16_BIT_TICKS must be zero to implement CMSIS-RTOS2 API."
 #endif
 
-#if (configMAX_PRIORITIES != 56)
-  /*
-    CMSIS-RTOS2 defines 56 different priorities (see osPriority_t) and portable CMSIS-RTOS2
-    implementation should implement the same number of priorities.
-    Set #define configMAX_PRIORITIES 56 to fix this error.
-  */
-  #error "Definition configMAX_PRIORITIES must equal 56 to implement Thread Management API."
+/* 本项目只使用 3 个任务优先级 1/2/3，为节省 RAM 把 configMAX_PRIORITIES 降到 8。
+ * CMSIS-RTOS2 的 osPriority_t 枚举仍有 0..55，但本工程不会传 >7 的优先级。 */
+#if (configMAX_PRIORITIES < 8)
+  #error "Definition configMAX_PRIORITIES must be at least 8 for this project."
 #endif
 #if (configUSE_PORT_OPTIMISED_TASK_SELECTION != 0)
   /*

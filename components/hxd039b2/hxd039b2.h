@@ -56,9 +56,6 @@ bool hxd039b2_learn_done(void);                   /* true=学习成功完成 */
 void hxd039b2_learn_reset(void);                  /* 取消学习, 关RX中断 */
 int  hxd039b2_busy_state(void);                   /* 1=HIGH(空闲), 0=LOW(忙) */
 
-void hxd039b2_get_codeGrud(uint8_t *buf);         /* 读取当前码组 (2 bytes) */
-void hxd039b2_set_codeGrud(uint8_t h, uint8_t l); /* 设置码组 */
-
 /* ── 多码组（多台空调）── */
 #define HXD_AC_GROUP_MAX 8
 int hxd039b2_group_count(void);                        /* 已学码组数量 */
