@@ -76,8 +76,8 @@ typedef enum {
 osThreadId_t defaultTaskHandle;
 const osThreadAttr_t defaultTask_attributes = {
   .name = "defaultTask",
-  /* MCP 工具回调里会叠加 cJSON + log_printf 的栈，放大到 1.5KB 防止溢出 */
-  .stack_size = 384 * 4,
+  /* MCP 回调 + cJSON + log_printf 叠加很深，2KB 留足余量 */
+  .stack_size = 512 * 4,
   .priority = (osPriority_t) 1,
 };
 /* Definitions for sht3x_read */
@@ -3152,6 +3152,7 @@ void StartDefaultTask(void *argument)
     }
 
     emMCP_TickHandle(100);
+    osDelay(1);   /* 让出 CPU，避免主循环空转把 idle 饿死 */
   }
   /* USER CODE END StartDefaultTask */
 }
