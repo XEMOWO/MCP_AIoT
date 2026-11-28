@@ -28,7 +28,7 @@
 #define AXK_WB2_START_ARR ((AXK_WB2_BIT_CYCLES * 3U) / 2U - 1U)
 
 /** @brief 发送环形缓冲大小 */
-#define AXK_WB2_TX_BUF_SIZE 192U
+#define AXK_WB2_TX_BUF_SIZE 256U
 /** @brief 接收环形缓冲大小 */
 #define AXK_WB2_RX_BUF_SIZE 192U
 /** @brief AT 行缓冲大小 */
