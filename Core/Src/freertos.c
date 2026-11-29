@@ -136,7 +136,8 @@ static const char   *ai_wifi_status  = "未知";
 static volatile bool ai_net_ok       = false;
 static const char   *ai_event_text   = "无事件";
 static volatile uint8_t ai_event_updated = 0;
-static volatile bool mcp_tools_resend = false;
+static uint32_t tools_boot_tick = 0;      /* 上电时间 */
+static bool     tools_boot_sent = false;  /* 3 秒后只发一次工具列表 */
 /* 雷达人体存在：只在状态变化时打印一次，3 次采样(150ms)去抖 */
 static bool     radar_last_present = false;
 static uint8_t  radar_debounce_cnt = 0;
@@ -165,7 +166,7 @@ static volatile uint32_t diag_mcp_last_tick = 0;  /* 最后一次 MCP 事件 */
 static volatile uint32_t diag_ai_start     = 0;  /* 语音模组 AI Start 次数 */
 static volatile uint8_t  diag_reset_cause  = 0;  /* 上电/复位原因 */
 static uint32_t diag_last_log_tick  = 0;
-static uint32_t diag_last_tools_tick = 0;
+static uint32_t diag_last_sys_tick = 0;
 static volatile uint32_t diag_heartbeat = 0;     /* defaultTask 心跳 */
 static volatile uint32_t diag_heartbeat_sht = 0; /* sht3x/OLED 任务心跳 */
 static uint32_t diag_last_idle = 0;  /* 上次 CPU 统计的空闲计数 */
@@ -1348,8 +1349,7 @@ void emMCP_EventCallback(emMCP_event_t event, mcp_server_tool_type_t type, void 
   if (event == emMCP_EVENT_CMD_ERROR) {
     if (uart_data_buf) log_error("[MCP] AI ERROR: %s", uart_data_buf);
     if (uart_data_buf && strstr(uart_data_buf, "Tools NULL")) {
-      log_info("[MCP] AI 报告工具为空，重新注册");
-      mcp_tools_resend = true;
+      log_warn("[MCP] AI 报告工具为空（按配置不再自动重发）");
     }
     return;
   }
@@ -1379,7 +1379,6 @@ void emMCP_EventCallback(emMCP_event_t event, mcp_server_tool_type_t type, void 
   case emMCP_EVENT_AI_START:
     ai_event_text="AI启动";
     diag_ai_start++;
-    mcp_tools_resend = true;
     taskENTER_CRITICAL();
     ai_reply_buf[0] = '\0';
     ai_reply_user_echo = false;
@@ -1405,7 +1404,6 @@ void emMCP_EventCallback(emMCP_event_t event, mcp_server_tool_type_t type, void 
   case emMCP_EVENT_AI_WIFI_DISCONNECT: ai_event_text="WiFi断开"; break;
   case emMCP_EVENT_AI_WAKE:
     ai_event_text="已唤醒";
-    mcp_tools_resend = true;
     taskENTER_CRITICAL();
     ai_reply_buf[0] = '\0';
     ai_reply_user_echo = false;
@@ -3083,8 +3081,8 @@ void StartDefaultTask(void *argument)
   emMCP_RegistrationTools();
 #endif
 
-  /* 首次尝试注册工具；模组就绪后会在 AI_START / 唤醒时自动重发 */
-  send_mcp_tool_list();
+  /* 上电 3 秒后发一次工具列表，之后不再重发 */
+  tools_boot_tick = HAL_GetTick();
 
   for (;;) {
     diag_heartbeat = HAL_GetTick();
@@ -3099,16 +3097,17 @@ void StartDefaultTask(void *argument)
       uartPortRecvData(rx_raw_buf, strlen(rx_raw_buf));
       emMCP_TickHandle(100);
     }
-    if (mcp_tools_resend) {
-      mcp_tools_resend = false;
+    if (!tools_boot_sent &&
+        (uint32_t)(HAL_GetTick() - tools_boot_tick) >= 3000U) {
+      tools_boot_sent = true;
       send_mcp_tool_list();
     }
 
-    /* 系统诊断：每 10 秒打印；每 60 秒发布到 sys 主题并重发工具列表 */
+    /* 系统诊断：每 10 秒打印；每 60 秒发布到 sys 主题 */
     {
       uint32_t now_diag = HAL_GetTick();
       bool log_due = ((uint32_t)(now_diag - diag_last_log_tick) >= 10000U);
-      bool sys_due = ((uint32_t)(now_diag - diag_last_tools_tick) >= 60000U);
+      bool sys_due = ((uint32_t)(now_diag - diag_last_sys_tick) >= 60000U);
 
       if (log_due || sys_due) {
         diag_format(diag_resp, sizeof(diag_resp));
@@ -3118,9 +3117,8 @@ void StartDefaultTask(void *argument)
         log_info("[SYS] %s", diag_resp);
       }
       if (sys_due) {
-        diag_last_tools_tick = now_diag;
+        diag_last_sys_tick = now_diag;
         (void)axk_wb2_publish_text_to(AXK_WB2_MQTT_SYS_TOPIC, diag_resp);
-        send_mcp_tool_list();
       }
     }
 
