@@ -172,24 +172,37 @@ static int32_t s_axk_wb2_tx_push(uint8_t data)
  */
 static int32_t s_axk_wb2_send_raw(const char *data)
 {
-    int32_t ret = AXK_OK;
+    uint32_t start;
 
     if (data == NULL) {
         return AXK_ERROR;
     }
 
-    taskENTER_CRITICAL();
+    start = HAL_GetTick();
     while (*data != '\0') {
-        if (s_axk_wb2_tx_push((uint8_t)*data) != AXK_OK) {
-            ret = AXK_ERROR;
-            break;
+        int32_t ret;
+
+        /* 在临界区里尝试写入一个字节；如果环形缓冲满，先退出临界区
+         * 等待 TIM3 把旧数据发出去，避免长命令（如 sys=query）被截断。 */
+        taskENTER_CRITICAL();
+        ret = s_axk_wb2_tx_push((uint8_t)*data);
+        s_axk_wb2_tx_start();
+        taskEXIT_CRITICAL();
+
+        if (ret == AXK_OK) {
+            data++;
+        } else {
+            if ((HAL_GetTick() - start) > 300U) {
+                return AXK_ERROR;
+            }
+            vTaskDelay(pdMS_TO_TICKS(1));
         }
-        data++;
     }
+
+    taskENTER_CRITICAL();
     s_axk_wb2_tx_start();
     taskEXIT_CRITICAL();
-
-    return ret;
+    return AXK_OK;
 }
 
 /**
