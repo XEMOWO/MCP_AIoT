@@ -7,7 +7,7 @@
 
 <div align="center">
 
-**基于 STM32 + emMCP 的 AI 智能家居控制终端**
+**基于 STM32 + emMCP 的 AI 语音交互智能控制终端**
 
 [![Platform](https://img.shields.io/badge/platform-STM32F103-blue.svg)](https://www.st.com/en/microcontrollers-microprocessors/stm32f103.html)
 [![RTOS](https://img.shields.io/badge/RTOS-FreeRTOS-9cf.svg)](https://www.freertos.org/)
