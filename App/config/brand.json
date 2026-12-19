@@ -1,0 +1,21 @@
+{
+  "appName": "多模态智能控制终端",
+  "launcherName": "智能控制终端",
+  "productName": "多模态智能控制终端",
+  "englishName": "Multimodal Intelligent Control Terminal",
+  "englishShortName": "Multimodal Terminal",
+  "brandName": "多模态智能控制终端",
+  "homeTitle": "多模态智能控制终端",
+  "homeSubtitle": "新一代 AI 智能交互与设备控制终端。",
+  "webTitle": "多模态智能控制终端 · Multimodal Terminal",
+  "assistantName": "AI",
+  "tagline": "让 AI 理解需求，让智能连接现实。",
+  "positioning": "新一代 AI 智能交互与设备控制终端。",
+  "source": "static/brand/multimodal-terminal.svg",
+  "brandColor": "#071B36",
+  "highlightColor": "#71DFFF",
+  "logo": "/static/brand/logo-192.png",
+  "primaryColor": "#155C50",
+  "version": "3.2",
+  "versionCode": "111"
+}

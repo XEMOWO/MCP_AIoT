@@ -1,0 +1,23 @@
+{
+  "dependencies": {
+    "abort-controller": "3.0.0",
+    "mqtt": "5.10.4"
+  },
+  "name": "xiaoan-desktop",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "npm run test:app32 && npm run test:led && npm run test:upgrade:sqlite",
+    "test:app32": "node tools/app32-check.mjs && node tools/app32-history-check.mjs",
+    "test:led": "node tools/led-control-check.mjs",
+    "test:upgrade:sqlite": "node tools/firmware-sqlite-check.mjs",
+    "test:collector:sqlite": "node tools/collector-sqlite-contract.mjs",
+    "test:app32:browser": "node tools/app32-browser.cjs",
+    "test:app32:apk": "python tools/app32-apk-check.py",
+    "brand:check": "node tools/sync-brand.cjs --check"
+  },
+  "version": "3.2.0",
+  "engines": {
+    "node": ">=24"
+  }
+}

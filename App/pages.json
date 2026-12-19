@@ -1,0 +1,81 @@
+{
+  "pages": [
+    {
+      "path": "pages/index/index",
+      "style": {
+        "navigationBarTitleText": "多模态智能控制终端 · Multimodal Terminal"
+      }
+    },
+    {
+      "path": "pages/control/control",
+      "style": {
+        "navigationBarTitleText": "多模态智能控制终端 · Multimodal Terminal"
+      }
+    },
+    {
+      "path": "pages/scenes/scenes",
+      "style": {
+        "navigationBarTitleText": "多模态智能控制终端 · Multimodal Terminal"
+      }
+    },
+    {
+      "path": "pages/data/data",
+      "style": {
+        "navigationBarTitleText": "多模态智能控制终端 · Multimodal Terminal"
+      }
+    },
+    {
+      "path": "pages/mine/mine",
+      "style": {
+        "navigationBarTitleText": "多模态智能控制终端 · Multimodal Terminal"
+      }
+    }
+  ],
+  "globalStyle": {
+    "scrollIndicator": "none",
+    "navigationStyle": "custom",
+    "navigationBarTextStyle": "black",
+    "navigationBarTitleText": "多模态智能控制终端",
+    "navigationBarBackgroundColor": "#f1f5f2",
+    "backgroundColor": "#f1f5f2"
+  },
+  "tabBar": {
+    "color": "#61796e",
+    "selectedColor": "#155c50",
+    "backgroundColor": "#ffffff",
+    "borderStyle": "white",
+    "list": [
+      {
+        "pagePath": "pages/index/index",
+        "text": "首页",
+        "iconPath": "static/icons/home.png",
+        "selectedIconPath": "static/icons/home-active.png"
+      },
+      {
+        "pagePath": "pages/control/control",
+        "text": "控制",
+        "iconPath": "static/icons/control.png",
+        "selectedIconPath": "static/icons/control-active.png"
+      },
+      {
+        "pagePath": "pages/scenes/scenes",
+        "text": "场景",
+        "iconPath": "static/icons/scenes.png",
+        "selectedIconPath": "static/icons/scenes-active.png"
+      },
+      {
+        "pagePath": "pages/data/data",
+        "text": "数据",
+        "iconPath": "static/icons/data.png",
+        "selectedIconPath": "static/icons/data-active.png"
+      },
+      {
+        "pagePath": "pages/mine/mine",
+        "text": "我的",
+        "iconPath": "static/icons/user.png",
+        "selectedIconPath": "static/icons/user-active.png"
+      }
+    ]
+  },
+  "uniIdRouter": {}
+}

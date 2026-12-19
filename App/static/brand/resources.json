@@ -1,0 +1,93 @@
+{
+  "source": "static/brand/multimodal-terminal.svg",
+  "generatedFrom": "SVG",
+  "adaptiveMaxRadiusDp": 32.886642425154925,
+  "adaptiveSafeRadiusDp": 33,
+  "png": [
+    {
+      "file": "static/brand/logo-48.png",
+      "width": 48,
+      "height": 48
+    },
+    {
+      "file": "static/brand/logo-64.png",
+      "width": 64,
+      "height": 64
+    },
+    {
+      "file": "static/brand/logo-72.png",
+      "width": 72,
+      "height": 72
+    },
+    {
+      "file": "static/brand/logo-96.png",
+      "width": 96,
+      "height": 96
+    },
+    {
+      "file": "static/brand/logo-144.png",
+      "width": 144,
+      "height": 144
+    },
+    {
+      "file": "static/brand/logo-192.png",
+      "width": 192,
+      "height": 192
+    },
+    {
+      "file": "static/brand/logo-512.png",
+      "width": 512,
+      "height": 512
+    },
+    {
+      "file": "static/brand/logo-1024.png",
+      "width": 1024,
+      "height": 1024
+    },
+    {
+      "file": "static/brand/adaptive/res/drawable-nodpi/multimodal_foreground.png",
+      "width": 432,
+      "height": 432
+    },
+    {
+      "file": "static/brand/adaptive/res/drawable-nodpi/multimodal_background.png",
+      "width": 432,
+      "height": 432
+    },
+    {
+      "file": "static/brand/launch-logo.png",
+      "width": 512,
+      "height": 512
+    },
+    {
+      "file": "static/brand/launch-hdpi.png",
+      "width": 480,
+      "height": 762
+    },
+    {
+      "file": "static/brand/launch-hdpi.9.png",
+      "width": 482,
+      "height": 764
+    },
+    {
+      "file": "static/brand/launch-xhdpi.png",
+      "width": 720,
+      "height": 1242
+    },
+    {
+      "file": "static/brand/launch-xhdpi.9.png",
+      "width": 722,
+      "height": 1244
+    },
+    {
+      "file": "static/brand/launch-xxhdpi.png",
+      "width": 1080,
+      "height": 1882
+    },
+    {
+      "file": "static/brand/launch-xxhdpi.9.png",
+      "width": 1082,
+      "height": 1884
+    }
+  ]
+}

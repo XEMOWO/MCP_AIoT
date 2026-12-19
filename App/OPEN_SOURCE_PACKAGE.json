@@ -1,0 +1,14 @@
+{
+  "appVersion": "3.2",
+  "versionCode": 111,
+  "source": "Current workspace files; no Git history",
+  "licenseStatus": "MIT License, added as App/LICENSE with owner approval on publication",
+  "changes": [
+    "Deployment topic prefix home/xemowo/test20 replaced with home/your-device/demo throughout package only",
+    "Current test entrypoints only; unused historical snapshot import removed",
+    "Java contract runner uses JAVA_HOME or PATH",
+    "Original signing credentials, local configs, generated artifacts, APKs, private databases and backups excluded",
+    "Public AppID/package names and certificate fingerprints retained; original-identity build guards retained",
+    "App/LICENSE (MIT) added, README and SHA256SUMS updated for publication in app-v3.2 branch"
+  ]
+}

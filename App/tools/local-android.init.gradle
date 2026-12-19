@@ -1,0 +1,55 @@
+// Applied only to a workspace-local copy of the matching official DCloud example.
+// Never creates a signing key or falls back to the example's test certificate.
+import groovy.json.JsonSlurper
+
+def configFile = System.getenv('TERMINAL_ANDROID_CONFIG')
+if (!configFile) throw new GradleException('Use tools/local-android.ps1 to run this build')
+def cfg = new JsonSlurper().parse(new File(configFile), 'UTF-8')
+if (gradle.gradleVersion != cfg.gradleVersion) {
+    throw new GradleException("Required Gradle ${cfg.gradleVersion}; got ${gradle.gradleVersion}")
+}
+
+gradle.beforeProject { p ->
+    p.pluginManager.withPlugin('com.android.application') {
+        if (p.name != cfg.appModule) return
+        def sqliteAar = p.file('libs/sqlite-release.aar')
+        if (!sqliteAar.isFile()) throw new GradleException('Official SQLite native module is missing')
+        // The reviewed SDK template already includes libs/*.aar through fileTree.
+        p.extensions.getByName('androidComponents').finalizeDsl { android ->
+            def agpClass = p.plugins.getPlugin('com.android.application').class.classLoader.loadClass('com.android.Version')
+            def agpVersion = agpClass.getField('ANDROID_GRADLE_PLUGIN_VERSION').get(null)
+            if (agpVersion != cfg.agpVersion) {
+                throw new GradleException("Required Android Gradle Plugin ${cfg.agpVersion}")
+            }
+            def env = System.getenv()
+            if (!env.TERMINAL_ANDROID_STORE_PASSWORD || !env.TERMINAL_ANDROID_KEY_PASSWORD) {
+                throw new GradleException('Original signing credentials are required')
+            }
+            android.compileSdk = cfg.compileSdk as Integer
+            android.buildToolsVersion = cfg.buildTools
+            android.defaultConfig.applicationId = cfg.applicationId
+            android.defaultConfig.versionCode = cfg.versionCode as Integer
+            android.defaultConfig.versionName = cfg.versionName
+            android.defaultConfig.minSdk = cfg.minSdk as Integer
+            android.defaultConfig.targetSdk = cfg.targetSdk as Integer
+            android.defaultConfig.manifestPlaceholders['apk.applicationId'] = cfg.applicationId
+            if (!env.TERMINAL_ANDROID_APPKEY) throw new GradleException('Local DCloud AppKey is missing')
+            android.defaultConfig.manifestPlaceholders['terminalDcloudAppKey'] = env.TERMINAL_ANDROID_APPKEY
+            def original = android.signingConfigs.findByName('terminalOriginal') ?:
+                android.signingConfigs.create('terminalOriginal')
+            original.storeFile = new File(cfg.keystore)
+            original.storePassword = env.TERMINAL_ANDROID_STORE_PASSWORD
+            original.keyAlias = cfg.keyAlias
+            original.keyPassword = env.TERMINAL_ANDROID_KEY_PASSWORD
+            original.enableV1Signing = true
+            original.enableV2Signing = true
+            android.buildTypes.getByName('release').with {
+                signingConfig = original
+                debuggable = false
+                minifyEnabled = false
+            }
+            // The imported example's debug/test key is never used by this entry point.
+            android.buildTypes.getByName('debug').signingConfig = original
+        }
+    }
+}

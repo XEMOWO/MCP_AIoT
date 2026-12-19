@@ -1,0 +1,22 @@
+Android构建说明（公开源码包）
+
+应用业务源码与原生采集源码均已保留。已验证的维护者环境：HBuilderX 5.34、JDK17、Gradle8.11.1、AGP8.7.3、compileSdk35/buildTools35.0.0。App3.2原产物minSdk21、targetSdk28，不声称已完成最新Android目标级别适配。
+
+浏览器运行：npm ci后，用HBuilderX打开工程运行到浏览器。H5不具备Android后台服务保证。
+
+Android准备：
+1. 使用自己的DCloud账户创建AppID，并配置自己的包名、签名及按该身份登记的AppKey。不要复制他人的AppKey或证书。
+2. 使用与HBuilderX版本匹配的官方Android离线SDK，在自己的本地生成原生包装工程。SDK和第三方运行时需自行取得，未在源码ZIP重新分发。
+3. 导出uni-app App资源，将导出www复制到离线SDK对应App目录，并同步dcloud_control.xml中的AppID。
+4. 注册SQLite模块。将native/android/src/com/multimodal/collector/*.java复制到原生模块Java源码，合并native/android/collector-manifest.xml权限、service及receiver声明，复制res/drawable/ic_collector.xml。
+5. 引入Eclipse Paho org.eclipse.paho.client.mqttv3:1.2.5，并确保WSS NetworkModuleFactory服务发现资源保留。tools/sync-android-collector.ps1展示了源码/Manifest合并流程以及依赖校验。
+6. 使用自己的AppKey与签名构建自定义基座或APK。新签名无法覆盖原作者发布的已安装App，这是不同发布身份，不应为绕过签名而改原用户设备数据。
+7. 真机确认服务持续通知、后台采集启停、通知授权、网络恢复和SQLite采样时间。仅编译资源不代表已打入原生服务。
+
+原维护者发布脚本：
+scripts/build-android-local.ps1 -> tools/local-android.ps1 -> HBuilderX导出 + 原生工程准备 + Gradle Release + APK签名/内容校验。
+tools/local-android.config.example.json 是公开示例，不包含有效签名或AppKey。维护者凭据位于被忽略的.local-android中，未包含在源码包。示例安装路径需按本机修改。
+原发布脚本刻意固定原身份及基线证书检查，新贡献者不能仅执行ConfigureSigning就改成自己的应用。若采用此脚本建立自己的发布链，必须自行配置和审核AppID、包名、证书指纹、基线APK、验证脚本及测试中的身份假设；或在自己的离线SDK工程中完成构建。未将原发布流程伪装成开箱即用的跨身份打包器。
+
+GitHub开源时不提交*.keystore/*.jks/*.p12/*.pfx、AppKey、密码、.env、本机DPAPI clixml、生成的Manifest、私有SQLite、SDK、缓存和APK。
+第三方软件：npm依赖按lock文件安装并遵守各自许可；Paho与DCloud运行时需遵守各自许可/使用条款。没有将第三方运行时许可扩大为本项目授权。

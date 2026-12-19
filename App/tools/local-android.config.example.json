@@ -1,0 +1,22 @@
+{
+  "hbuilderRoot": "C:/桌面/HBuilderX",
+  "javaHome": "C:/桌面/HBuilderX/plugins/amazon-corretto",
+  "androidSdk": "C:/桌面/手机app/.tools/android-sdk",
+  "gradleHome": ".local-android/toolchain/gradle-8.11.1",
+  "dcloudSdkRoot": "",
+  "nativeProject": ".local-android/native/HBuilder-Integrate-AS",
+  "appModule": "simpleDemo",
+  "keystore": "unpackage/cache/cloudcertificate/package.keystore",
+  "keyAlias": "",
+  "baselineApk": "unpackage/release/apk/__UNI__5B52575__20261126210940.apk",
+  "appId": "__UNI__5B52575",
+  "applicationId": "com.xiaoan.desktop",
+  "certificateSha256": "712d439dd57286a0f5f62fdbf5130057c2d27be780753bc6a920c9424c5db14b",
+  "hbuilderVersion": "5.34.2026102909",
+  "gradleVersion": "8.11.1",
+  "agpVersion": "8.7.3",
+  "compileSdk": 35,
+  "buildTools": "35.0.0",
+  "minSdk": 21,
+  "targetSdk": 28
+}

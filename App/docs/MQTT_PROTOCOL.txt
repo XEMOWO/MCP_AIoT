@@ -1,0 +1,51 @@
+App 3.2 MQTT 协议适配说明
+
+依据本轮已核对的《emMCP-Home_MQTT指令汇总(4).txt》（2026-11-28）整理。此文件是适配摘要，不冒充固件原始文档；原附件已不在原路径。
+为便于公开，以下均使用示例主题，真实主题需与自己的固件同时配置。
+
+Broker: broker.emqx.io:1883 (TCP)；App: wss://broker.emqx.io:8084/mqtt
+状态: home/your-device/demo/status
+指令: home/your-device/demo/cmd
+每条消息一条指令，英文分号分隔，无空格/双引号。客户端ID不可与设备重复。
+
+每5秒状态：
+SHT30_temp=29.7;SHT30_hum=33.0;presence=1;relay=0;eco2=419;ch2o=2;tvoc=12;pm25=4;pm10=4
+SHT30是板载内部温湿度。M702空气指标失效时可直接缺失，不补0。
+外部温湿度需 air=query：
+eco2=419;ch2o=2;tvoc=12;pm25=4;pm10=4;M702_temp=27.4;M702_hum=53.1
+无数据：air=no_data；M702数据超过5秒未更新时可能无效。
+eco2单位ppm，其余空气指标ug/m3；eCO2为估算值。
+
+场景：scene=read / scene=home / scene=sleep / scene=away
+回复例：scene=read;result=ok。子动作由STM32处理。
+
+灯带：led=on / led=off / led=query
+led=set;r=255;g=180;b=50;brightness=50
+led=brightness;value=50
+led=breath / led=gradient / led=rainbow，可附颜色、亮度、speed。
+r/g/b:0-255，brightness:0-100，speed:1-10。
+查询回复例：led=on;r=255;g=180;b=50;brightness=50;mode=set
+
+时钟继电器：clock=on / clock=off / clock=query / clock=toggle
+回复clock=on或clock=off，不代表彩屏内部状态。
+
+空调仅支持学习码，group为1-8：
+ac=list 或 ac=query → ac_count=2;g1=033E;g3=AABB
+ac=learn;group=1 → ac=learn;group=1;result=start
+ac=clear → ac=clear;result=ok（清除全部）
+ac=on / ac=off → 对全部已学习组发送电源
+回复例 ac=all;cmd=on;groups=2;result=ok
+ac=on;group=3 → 只对第3组；回复 ac=group3;cmd=on;result=ok
+ac=temp;value=26;group=3
+ac=mode;value=cool;group=3（auto/cool/dry/fan/heat）
+ac=fan;value=low;group=3（auto/low/mid/high）
+参数回复例 ac=temp;group=3;value=26;result=ok
+温度/模式/风速不带group只默认第1组，不能当广播。App默认路由先查真实有效组，再逐组串行发送。无效FFFF不当作已学习。
+最新文档没有单组删除，也没有ac=lib/ac=use。不能将MQTT发布成功或红外发送应答当作空调实际运行状态。
+
+雷达：radar=query → presence=0/1
+radar=auto;on;enter=1;leave=5；radar=auto;off
+回复例 radar_auto=on;enter=1;leave=5;present=0
+
+查询：status=query / sensor=query / env=query（等价）、net=query、ntp=query、help。
+最新文档没有sys=query，不自动发送。sys主题及字段仅兼容设备主动上报，不承诺固件支持。

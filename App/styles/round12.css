@@ -1,0 +1,81 @@
+/* Core controls stay in normal document flow. Small screens / large fonts scroll,
+   never clip, scale the whole page, or change the native service lifecycle. */
+.v3-shell.dashboard-screen,.v3-shell.controls-screen,.scenes-screen{min-height:calc(100vh - var(--window-bottom,0px));padding-left:14px;padding-right:14px;padding-bottom:12px}
+/* #ifdef H5 */
+/* uni-app already reserves its tabbar placeholder below the page. */
+.v3-shell.dashboard-screen,.v3-shell.controls-screen,.scenes-screen{padding-bottom:14px}
+/* #endif */
+.v3-shell.dashboard-screen .topbar,.v3-shell.controls-screen .topbar,.scenes-screen .topbar{height:54px;min-height:54px;margin-bottom:4px}
+.v3-shell.dashboard-screen .topbar{height:48px;min-height:48px;margin-bottom:2px}
+.v3-shell.dashboard-screen{--home-heading-gap:4px}
+/* A 44px action in a forced 24/32px header overflowed into the next card in
+   App WebView. Every heading now reserves the same real content height. */
+.v3-shell.dashboard-screen .section-head{display:flex;align-items:center;justify-content:space-between;margin:0 0 var(--home-heading-gap);height:auto;min-height:44px;flex-shrink:0}
+.v3-shell.dashboard-screen .section-head .link{min-height:44px;padding:0 4px;line-height:20px;display:flex;align-items:center;justify-content:center}
+.v3-shell.dashboard-screen .section-title{display:block;font-size:14px;font-weight:600;line-height:20px;margin:0;padding:0}
+.v3-shell.dashboard-screen .air-temperature{gap:10px;margin-bottom:2px}
+.v3-shell.dashboard-screen .air-temperature-item{padding:2px 10px}
+.v3-shell.dashboard-screen .air-value{font-size:26px;line-height:1.15;margin-top:1px}
+.v3-shell.dashboard-screen .air-name{font-size:12px}
+.v3-shell.dashboard-screen .air-label-row,.v3-shell.dashboard-screen .air-cell .air-name{line-height:1.3}
+.v3-shell.dashboard-screen .air-delay{font-size:10px;margin-top:2px}
+.v3-shell.dashboard-screen .air-card{padding:0 12px 6px}
+.v3-shell.dashboard-screen .air-cell{padding:1px 0}
+.v3-shell.dashboard-screen .air-value.small{font-size:22px;margin-top:2px}
+.v3-shell.dashboard-screen .small .air-unit{display:inline;font-size:10px;margin-left:3px}
+.v3-shell.dashboard-screen .air-update{padding-top:3px;font-size:10px;line-height:1.4}
+.presence-compact{display:flex;align-items:center;justify-content:space-between;gap:6px;margin:8px 0 0;padding:0 10px;font-size:12px;min-width:0}
+.presence-compact .row{gap:5px}.presence-compact .icon-box{width:24px;height:24px}.presence-compact .app-icon{width:18px;height:18px}.presence-compact .link{font-size:11px;white-space:nowrap}
+.v3-shell.dashboard-screen .quick-device{padding:6px 4px;gap:2px 5px;min-height:48px;display:grid;grid-template-columns:24px minmax(0,1fr);grid-template-rows:auto auto;text-align:left;align-content:center}
+.v3-shell.dashboard-screen .quick-device .icon-box{width:24px;height:24px;grid-row:1 / 3}
+.v3-shell.dashboard-screen .quick-device .quick-title,.v3-shell.dashboard-screen .quick-device .subtle{grid-column:2;line-height:1.3}
+.v3-shell.dashboard-screen .quick-device .subtle{line-height:1.3}
+.v3-shell.dashboard-screen .home-scenes{gap:6px}
+.v3-shell.dashboard-screen .home-scene{padding:4px 9px;gap:7px;min-height:44px;font-size:13px}
+.v3-shell.dashboard-screen .home-scene .icon-box{width:28px;height:28px}
+.v3-shell.dashboard-screen .home-scene .subtle{font-size:10px}
+.v3-shell.controls-screen .device-tabs{margin:4px 0 8px;padding:3px;gap:4px;position:sticky;top:var(--status-bar-height,0px);z-index:3}
+.v3-shell.controls-screen .device-tabs>button{min-height:44px;padding:7px 3px;font-size:12px;gap:5px}
+.v3-shell.controls-screen .device-panel{padding:12px}
+.v3-shell.controls-screen .panel-head{margin-bottom:4px;min-height:44px}
+.panel-actions{display:flex;align-items:center;gap:6px;flex-shrink:0}
+.v3-shell.controls-screen .panel-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.v3-shell.controls-screen .panel-head switch{flex-shrink:0;margin:0;align-self:center}
+.v3-shell.controls-screen .selected-color .palette-entry{position:absolute;left:0;bottom:0;min-height:44px;max-width:80px;padding:0 3px;line-height:16px;font-size:10px;display:flex;align-items:center}
+.v3-shell.controls-screen .selected-color{position:relative}
+.v3-shell.controls-screen .panel-title{font-size:15px}.v3-shell.controls-screen .panel-status{font-size:11px;margin-top:0}
+.v3-shell.controls-screen .colors-entry{font-size:12px;min-width:44px}
+.v3-shell.controls-screen .led-control .hsv-wheel{width:clamp(156px,calc((100vh - 540px)*.64 - var(--status-bar-height,0px)),218px);height:clamp(156px,calc((100vh - 540px)*.64 - var(--status-bar-height,0px)),218px)}
+.v3-shell.controls-screen .led-control .wheel-container{gap:5px}
+.v3-shell.controls-screen .led-control .wheel-hint{display:none}
+.v3-shell.controls-screen .led-control .selected-color{min-height:42px;margin:0}
+.v3-shell.controls-screen .wheel-readout{display:grid;grid-template-columns:auto auto;justify-content:center;column-gap:10px;row-gap:0;padding:0 44px}
+.v3-shell.controls-screen .color-name{font-size:14px}.v3-shell.controls-screen .color-hex{font-size:12px;align-self:center}.v3-shell.controls-screen .color-rgb{grid-column:1 / -1;font-size:10px}
+.v3-shell.controls-screen .control-section{margin-top:6px}
+.v3-shell.controls-screen .led-range{min-height:64px}.v3-shell.controls-screen .led-range .control-label{font-size:12px}
+.v3-shell.controls-screen .led-control>.subtle{font-size:10px;line-height:1.5}
+.v3-shell.controls-screen .effect-options{gap:4px;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));margin-top:4px}
+.v3-shell.controls-screen .effect-options>button{padding:6px 2px;font-size:11px;min-width:0;min-height:44px;justify-content:center;white-space:normal;line-height:1.4}
+.v3-shell.controls-screen .apply-button{margin-top:6px;padding:10px;min-height:44px}
+.v3-shell.controls-screen .local-caption:empty{display:none}.v3-shell.controls-screen .local-caption{margin-top:4px}
+.v3-shell.controls-screen .ac-temperature{padding:10px 0;margin-bottom:8px}
+.v3-shell.controls-screen .ac-temp-dial{margin:4px 0}.v3-shell.controls-screen .ac-temp-number>.mono{font-size:58px}
+.v3-shell.controls-screen .mode-options{margin-top:5px}.v3-shell.controls-screen .mode-options>button{padding:8px 2px}
+.v3-shell.controls-screen .fan-options{margin:5px 0}.v3-shell.controls-screen .fan-options>button{min-height:44px}
+.v3-shell.controls-screen .ac-toolbar{margin-top:6px;padding-top:4px}
+.v3-shell.controls-screen .clock-control{padding-bottom:22px}.v3-shell.controls-screen .clock-orbit{margin:18px auto}
+.scenes-screen .scene-grid{gap:12px;margin-top:10px;grid-template-columns:repeat(2,minmax(0,1fr))}
+.scenes-screen .scene-card{padding:14px 12px;min-height:228px;min-width:0}
+.scenes-screen .scene-title{font-size:22px;margin:10px 0 2px}
+.scene-info{background:transparent;color:#6e857b;font-size:12px;min-width:44px;min-height:44px}
+.scenes-screen .scene-button{margin-top:auto;min-height:44px;font-size:13px;padding:10px 4px}
+.scenes-screen .scene-card>.subtle{margin-bottom:12px}
+.scenes-screen .scene-feedback{min-height:28px;display:flex;align-items:center;justify-content:space-between;gap:2px;flex-wrap:wrap;margin-top:7px}
+.scenes-screen .scene-feedback .link{padding:0 2px;font-size:11px;min-height:44px}
+.analysis-nav{white-space:nowrap;margin:8px 0 12px;width:100%}
+.analysis-tabs.segment{display:flex;flex-wrap:nowrap;min-width:max-content;margin:0;padding:4px;background:#eaf1ec;gap:2px}
+.analysis-tabs.segment>button{flex:1 0 auto;white-space:nowrap;padding:10px 9px;min-height:44px;font-size:12px;line-height:24px}
+.analysis-tabs.segment>button.selected{background:#fff;color:#155c50;box-shadow:0 2px 6px #264c3210}
+.system-card{padding:16px;margin-top:12px}
+@media(min-height:880px){.v3-shell.dashboard-screen .air-temperature-item{padding:9px 12px}.v3-shell.dashboard-screen .quick-device{padding:10px 4px}.v3-shell.dashboard-screen .section-head{margin-top:7px}.scenes-screen .scene-card{min-height:260px}}
+@media(max-width:374px){.v3-shell .topbar .brand{font-size:18px}.scenes-screen .scene-card{padding:12px 10px}.analysis-tabs.segment>button{padding-left:8px;padding-right:8px}}

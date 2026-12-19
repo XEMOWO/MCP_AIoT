@@ -1,0 +1,31 @@
+/* Product layout only; control targets and device telemetry remain independent. */
+.v3-shell{max-width:880px;margin:0 auto;min-height:100vh;padding-top:var(--status-bar-height,0px)}
+.v3-shell .topbar{height:66px;border:0;margin-bottom:4px;justify-content:space-between}
+.v3-shell .topbar .brand{font-size:20px;color:#20382f;font-weight:600;gap:9px}
+.v3-shell .brand-mark{width:29px;height:29px;border-radius:8px}
+.device-indicator{display:flex;align-items:center;gap:6px;font-size:11px;color:#8a958e;white-space:nowrap}
+.device-indicator.online{color:#28755b}
+.v3-shell .section-head{margin:18px 0 12px}.v3-shell .section-title{font-size:16px}
+.quick-devices{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.quick-device{padding:16px 6px;display:flex;flex-direction:column;align-items:center;gap:8px;line-height:1.4;min-width:0}
+.quick-device .quick-title{font-size:12px}.quick-device .subtle{font-size:11px}
+.home-scenes{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.home-scene{padding:13px;display:flex;align-items:center;flex-wrap:wrap;gap:10px;justify-content:flex-start;text-align:left;line-height:1.4;font-size:14px}
+.home-scene .subtle{margin-left:auto;font-size:10px}.home-feedback{display:block;margin:12px 0}
+.region-update{display:block;text-align:right;margin:8px 2px 16px;font-size:11px;color:#819088}
+.v3-shell .metric-value{font-family:inherit;font-size:40px;font-weight:550;letter-spacing:-1px;margin:10px 0 0}
+.v3-shell .chart-card{margin:16px 0;padding:16px}.v3-shell .chart-card .segment{border:0;background:#eef4ef;margin-top:10px}
+.v3-shell .chart-card .segment button{font-size:11px;min-height:40px;padding:8px 5px;line-height:1.5}
+.v3-shell .chart-card>.segment:not(.chart-tabs) button{flex:1 1 29%;min-width:0}
+.v3-shell .chart-card .chart-tabs button{flex:1 1 28%}
+.v3-shell .scene-card{padding:17px 14px}.v3-shell .scene-title{font-size:22px;margin:12px 0 5px}
+.v3-shell .scene-card>.muted{font-size:11px}.v3-shell .scene-command-list{font-size:12px;line-height:1.7;margin:14px 0;min-height:115px}
+.v3-shell .scene-command-list>text{padding:7px 0}.v3-shell .scene-index{font-size:11px}
+.v3-shell .scene-button{font-size:12px;line-height:1.4}.v3-shell .scene-feedback{margin-top:10px}
+.v3-shell .profile-card{margin-top:10px}.v3-shell .details-card{padding:0 16px}
+.v3-shell .detail-row{gap:12px;font-size:12px;align-items:flex-start}.v3-shell .detail-row>text:last-child{text-align:right;overflow-wrap:anywhere;max-width:65%}
+.v3-shell .device-tabs{margin-top:14px;margin-bottom:14px}.v3-shell .control-feedback{gap:8px;flex-wrap:wrap;padding:10px 0}
+.v3-shell .settings-card .settings-row{font-size:14px;padding:15px 16px;min-height:54px}
+.v3-shell .panel-head{margin-bottom:18px}.v3-shell .local-caption{font-size:11px}
+@media(max-width:350px){.v3-shell .topbar .brand{font-size:17px}.device-indicator{font-size:10px}.home-scene{padding:12px 9px;gap:6px}.home-scene .icon-box{width:28px;height:28px}.home-scene .subtle{width:100%;padding-left:34px}.v3-shell .metric-value{font-size:34px}}
+@media(min-width:700px){.home-scenes{grid-template-columns:repeat(4,minmax(0,1fr))}.home-scene .subtle{width:100%;padding-left:45px}.v3-shell .chart-card .segment:not(.chart-tabs) button{flex:1 1 14%}}
